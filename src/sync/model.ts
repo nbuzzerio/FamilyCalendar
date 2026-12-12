@@ -1,13 +1,15 @@
 import { isEvent, isLocalDate } from "../events";
 import { isLabel } from "../labels";
 import { isDinner } from "../dinners";
+import { isPoint, isPreference, isRestaurant } from "../restaurants";
+import { isSelection, type Ballots } from "../selections";
 import { availabilityStates, type Availability } from "../rollCall";
 
 export type Value = Record<string, unknown>;
 export type Link = { personId: string; role: string };
 export type Snapshot = { kind: string; recordId: string; schemaVersion: number; value: Value | null; people: Link[]; deleted: boolean; serverVersion: string };
 export type Operation = { operationId: string; type: "put" | "delete"; kind: string; recordId: string; baseServerVersion: string | null; value?: Value; people?: Link[]; schemaVersion?: 1; resurrect?: true };
-export type Intent = { id: string; value: Value | null; people: Link[]; operation?: Operation };
+export type Intent = { id: string; value: Value | null; people: Link[]; operation?: Operation; ballotBase?: Ballots };
 export type Row = { key: string; kind: string; id: string; value: Value | null; people: Link[]; revision: number; queue: Intent[]; deferred?: Intent; server?: Snapshot; conflict?: string; hold?: string };
 export type Person = { id: string; displayName: string; archived: boolean };
 export type Space = { id: string; name: string; kind: "shared" | "personal"; archived: boolean };
@@ -40,6 +42,12 @@ export function same(a: unknown, b: unknown): boolean {
 }
 export const validChecks = (id: string, checks: unknown) => isLocalDate(id) && new Date(id).getUTCDay() === 1 && Array.isArray(checks) && checks.every(k => typeof k === "string" && !!k && k === k.trim().toLowerCase());
 export const validResponse = (v: unknown) => availabilityStates.includes(v as Availability);
+export function participantLinks(ids: string[]): Link[] {
+  return ids.map(personId => ({ personId, role: "participant" }));
+}
+function hasParticipants(links: Link[], participants: string[]) {
+  return links.length === participants.length && participants.every(id => links.some(p => p.role === "participant" && p.personId === id));
+}
 export function supported(s: Snapshot): boolean {
   const { kind, recordId: id, value: v, people } = s;
   if (s.schemaVersion !== 1 || !wireId(id) || (v?.id !== undefined && v.id !== id)) return false;
@@ -49,7 +57,17 @@ export function supported(s: Snapshot): boolean {
   }
   if (kind === "event") return s.deleted || (isEvent(v) && v.id === id);
   if (kind === "label") return s.deleted || (isLabel(v) && v.id === id && people.filter(p => p.role === "label-person").length === (v.kind === "Person" ? 1 : 0));
-  if (kind === "dinner-plan") return isLocalDate(id) && (s.deleted || isDinner(v));
+  if (kind === "restaurant") return uuid(id) && (s.deleted || (!people.length && isRestaurant(v) && v.id === id));
+  if (kind === "restaurant-home") return id === "home" && (s.deleted || (!!v && !people.length &&
+    Object.keys(v).length === 1 && (v.coordinates === null || isPoint(v.coordinates))));
+  if (kind === "restaurant-preference") {
+    const [restaurant, person, ...extra] = id.split(":");
+    return uuid(restaurant) && uuid(person) && !extra.length && (s.deleted || (!!v && Object.keys(v).length === 1 &&
+      isPreference(v.preference) && people.length === 1 && people[0].role === "diner" && people[0].personId === person));
+  }
+  if (kind === "dinner-selection") return uuid(id) && (s.deleted || (isSelection(v) && v.id === id && hasParticipants(people, v.participants)));
+  if (kind === "dinner-plan") return isLocalDate(id) && (s.deleted || (isDinner(v) && (!v.outing ||
+    hasParticipants(people.filter(p => p.role === "participant"), v.outing.participants))));
   if (kind === "grocery-checks") return validChecks(id, s.deleted ? [] : v?.checked);
   return false;
 }

@@ -1,0 +1,132 @@
+.restaurants { margin: 1.75rem 0; }
+.household-warning {
+  display: grid;
+  justify-items: start;
+  gap: .5rem;
+  padding: .85rem 1rem;
+  background: var(--outside);
+  border-inline-start: .25rem solid var(--accent);
+  border-radius: .35rem;
+  overflow-wrap: anywhere;
+}
+.restaurants > .household-warning { margin-top: 1rem; }
+.household-warning :is(ul, p) { margin: 0; }
+.household-warning ul { padding-inline-start: 1.25rem; }
+.restaurants header, .directory-actions, .distance-controls, .place-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .55rem;
+}
+.restaurants header { justify-content: space-between; }
+.restaurants h2, .restaurant-dialog h3, .restaurant-dialog p, .restaurants [role=status]:empty { margin: 0; }
+.restaurants button, .distance-controls button, .restaurants select, .restaurants input:not([type=checkbox]) { min-height: 44px; }
+.restaurants button:disabled, .distance-controls button:disabled { opacity: .65; cursor: default; }
+.restaurants .directory-primary, .restaurants [aria-pressed=true], .distance-controls [aria-pressed=true] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.distance-controls { margin: 1rem 0; }
+.distance-controls > span:first-child { margin-right: .5rem; }
+.distance-controls [role=alert], .distance-controls small { flex-basis: 100%; }
+.distance-controls [role=alert] { font-weight: 500; }
+.directory-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  margin-top: 1rem;
+}
+.directory-grid article, .restaurant-filters, .restaurant-dialog {
+  border: 1px solid var(--border);
+  border-radius: .75rem;
+  background: var(--surface);
+  padding: 1rem;
+}
+.directory-grid article { display: flex; flex-direction: column; min-width: 0; }
+.directory-grid .directory-actions {
+  margin-top: auto;
+  padding-top: .8rem;
+  border-top: 1px solid var(--border);
+}
+.directory-grid button { font-size: .9rem; padding-inline: .55rem; }
+.place-details h4 { font-size: 1.15rem; line-height: 1.35; margin: 0; }
+.place-details p { margin: .35rem 0; color: var(--muted); }
+.place-distance, .archived-restaurant {
+  display: inline-block;
+  width: fit-content;
+  margin: .35rem 0;
+  font-size: .875rem;
+  padding: .2rem .45rem;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: .35rem;
+}
+.archived-restaurant { background: var(--outside); color: var(--muted); }
+.place-links { gap: 0 1rem; }
+.place-links a, .restaurants a { text-underline-offset: .22em; color: var(--accent); }
+.place-links a { display: inline-flex; min-height: 44px; align-items: center; font-weight: 600; }
+.restaurant-preferences { display: grid; gap: .3rem; margin: .5rem 0 1rem; font-size: .925rem; }
+.restaurant-preferences div { display: flex; flex-wrap: wrap; gap: .2rem .6rem; }
+.restaurant-preferences dt { font-weight: 600; color: var(--muted); }
+.restaurant-preferences dd { margin: 0; }
+.restaurant-fields { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; }
+.restaurant-fields label, .restaurant-dialog label {
+  min-width: 0;
+  display: grid;
+  gap: .3rem;
+  flex: 1 1 11rem;
+  font-size: .925rem;
+  font-weight: 500;
+}
+.restaurant-fields .restaurant-search { flex: 2 1 18rem; }
+.restaurant-fields .full-field { flex-basis: 100%; min-width: 0; }
+.restaurants :is(input:not([type=checkbox]), textarea, select) { min-width: 0; width: 100%; font-size: 1rem; font-weight: 400; }
+.restaurants summary { cursor: pointer; line-height: 1.45; padding-block: .7rem; color: var(--accent); }
+.restaurant-filters .form-help { margin: .6rem 0; }
+.restaurant-filters .directory-actions { justify-content: space-between; color: var(--muted); }
+.restaurant-dialog {
+  --editor-padding: 1.25rem;
+  width: min(38rem, 94vw);
+  max-height: 92dvh;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  padding: var(--editor-padding);
+  scroll-padding-bottom: 9rem;
+}
+.restaurant-dialog::backdrop { background: rgb(12 22 16 / 55%); }
+.restaurant-dialog form { display: grid; gap: .8rem; margin-top: .85rem; grid-template-columns: minmax(0, 1fr); }
+.restaurant-dialog fieldset { border: 1px solid var(--border); border-radius: .6rem; min-width: 0; margin: 0; }
+.restaurant-dialog legend { font-weight: 600; }
+.restaurant-dialog fieldset > * { margin-block: .55rem; }
+.restaurant-dialog .directory-actions:empty { display: none; }
+.restaurant-dialog textarea { resize: vertical; }
+.restaurant-dialog form > .directory-actions { border-top: 1px solid var(--border); padding-top: .8rem; }
+.restaurant-footer {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  margin-bottom: calc(-1 * var(--editor-padding));
+  padding-block: .8rem;
+  position: sticky;
+  bottom: calc(-1 * var(--editor-padding));
+}
+.restaurant-footer [role=alert] { margin-bottom: .5rem; }
+.restaurant-dialog [role=alert], .directory-warning { border-left: .2rem solid var(--accent); background: var(--accent-soft); padding: .7rem; }
+.directory-warning label { display: flex; gap: .6rem; align-items: center; min-height: 44px; margin: .6rem 0; }
+.directory-warning input { height: 1.25rem; width: 1.25rem; flex: none; }
+@media (max-width: 32rem) {
+  .distance-controls > span { flex-basis: 100%; }
+  .directory-actions button, .distance-controls button { flex-grow: 1; }
+  .restaurant-filters label { flex-basis: 7rem; }
+  .restaurant-filters .restaurant-search { flex-basis: 100%; }
+  .restaurant-dialog { --editor-padding: 1rem; }
+  .restaurant-dialog .restaurant-fields label { flex-basis: 100%; }
+}
+@media (max-width: 26rem) {
+  .restaurant-filters details label { flex-basis: 100%; }
+}
+@media (max-height: 28rem) {
+  .restaurant-footer { position: static; }
+}

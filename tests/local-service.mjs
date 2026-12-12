@@ -1,16 +1,18 @@
 import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
-import { join, resolve, extname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve, extname, isAbsolute } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const load = path => import(new URL("../../personal-sync-service/dist/src/" + path, import.meta.url));
+const service = process.env.CALENDAR_TEST_SERVICE_SRC ?? resolve(root, "../personal-sync-service/dist/src");
+if (!isAbsolute(service) || /^[\\/]{2}/.test(service)) throw Error("CALENDAR_TEST_SERVICE_SRC must be an absolute local path to dist/src.");
+const load = path => import(pathToFileURL(join(service, path)));
 const toolchain = createRequire(new URL("../../workout-companion/package.json", import.meta.url));
 export const { chromium, expect } = toolchain("@playwright/test");
 export const password = "synthetic-calendar-passphrase-only";
-export async function fixture() {
+export async function fixture({ personNames = ["Robin", "Robin"] } = {}) {
   const [{ openDatabase, migrate }, { bootstrapOwner }, { createApp }, { configFromEnv }, directory, sync, backups] =
     await Promise.all(["db/database.js","auth/auth.js","http/app.js","config.js","domain/directory.js","sync/exchange.js","db/backup.js"].map(load));
   const base = join(root, ".dev","sync-tests");
@@ -59,7 +61,7 @@ export async function fixture() {
   const origin = "http://127.0.0.1:" + server.address().port;
   const config = configFromEnv({NODE_ENV:"test", PUBLIC_ORIGIN:origin, DATABASE_PATH:path, BACKUP_DIR:backupDir});
   app = createApp(db,config,() => {});
-  const people = ["Robin","Robin"].map(displayName => directory.createPerson(db,owner,{id:crypto.randomUUID(),displayName}));
+  const people = personNames.map(displayName => directory.createPerson(db,owner,{id:crypto.randomUUID(),displayName}));
   const space = directory.createSpace(db,owner,{id:crypto.randomUUID(),name:"Household Calendar",kind:"shared"});
   directory.createSpace(db,owner,{id:crypto.randomUUID(),name:"Personal workouts",kind:"personal"});
   return { origin, url:origin+"/calendar/", space, people, dir, requests, faults,

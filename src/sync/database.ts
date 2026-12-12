@@ -3,7 +3,7 @@ import { EVENTS_STORAGE_KEY, isEvent, isLocalDate } from "../events";
 import { LABELS_STORAGE_KEY, isLabel } from "../labels";
 import { DINNERS_STORAGE_KEY, GROCERIES_STORAGE_KEY, isDinner } from "../dinners";
 import { ROLL_CALL_STORAGE_KEY } from "../rollCall";
-import { initialSettings, object, rowFor, same, validChecks, validResponse, type Row, type Settings, type Value } from "./model";
+import { initialSettings, object, participantLinks, rowFor, same, validChecks, validResponse, type Row, type Settings, type Value } from "./model";
 
 export interface View { settings: Settings; rows: Map<string, Row> }
 export interface Draft extends View {
@@ -19,9 +19,11 @@ export function request<T>(r: IDBRequest<T>): Promise<T> {
 let connection: Promise<IDBDatabase> | undefined;
 function open() {
   if (!connection) connection = new Promise<IDBDatabase>((resolve, reject) => {
-    const r = indexedDB.open("family-calendar-sync", 1);
+    // Existing stores are generic. Fence off v1 writers that cannot interpret polls
+    // or outing snapshots, without rewriting any records, outboxes or evidence.
+    const r = indexedDB.open("family-calendar-sync", 2);
     r.onupgradeneeded = () => {
-      for (const name of stores) r.result.createObjectStore(name);
+      for (const name of stores) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
     };
     r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); connection = undefined; }; resolve(db); };
     r.onerror = () => reject(r.error);
@@ -67,6 +69,7 @@ export function migrate(d: Draft, raw: RawStorage) {
   for (const key of Object.keys(raw)) if (!legacyKeys.includes(key)) issues.push("Unrecognized Calendar storage retained in the backup: " + key);
   function add(kind: string, id: string, value: Value) {
     const row = rowFor(kind, id, value);
+    if (kind === "dinner-plan" && isDinner(value) && value.outing) row.people = participantLinks(value.outing.participants);
     const prior = d.rows.get(row.key);
     if (prior) { prior.hold = "Duplicate historical ID. Review the original backup."; d.put(prior); }
     else d.put(row);

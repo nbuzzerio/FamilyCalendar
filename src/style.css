@@ -18,7 +18,11 @@
 }
 
 * { box-sizing: border-box; }
-.calendar-header h1 { margin-bottom: .5rem; }
+.calendar-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; align-items: center; }
+.calendar-header h1, .calendar-header .appearance-selector { margin: 0; }
+.calendar-header .appearance-selector label { display: flex; align-items: center; color: var(--muted); font-size: .875rem; }
+.calendar-header .appearance-selector select { min-height: 44px; font-size: 1rem; }
+.calendar-header .sync-panel { grid-column: 1 / -1; }
 .sync-panel { max-width: 48rem; }
 .sync-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; }
 .sync-summary small, .sync-settings summary { color: var(--muted); }
@@ -46,7 +50,7 @@ body { margin: 0; }
 .dinner-roster button:disabled { cursor: default; opacity: 0.6; }
 .dinner-roster .day { overflow-wrap: anywhere; }
 .dinner-form textarea { resize: vertical; }
-main { max-width: 80rem; margin: 4rem auto; padding: 0 1.5rem; overflow-wrap: anywhere; }
+main { max-width: 80rem; margin: 2rem auto; padding: 0 1.5rem; overflow-wrap: anywhere; }
 
 .weekly-calendar { margin: 2.5rem 0; }
 .week-header { margin-bottom: 1rem; }
@@ -131,6 +135,17 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 .view-selector { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .view-selector [aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.view-selector button, .eat-out, .date-dinner button { min-height: 44px; }
+.date-dinner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-top: 1rem; padding: .875rem 1rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--surface); }
+.date-dinner div { display: grid; gap: .25rem; }
+.date-dinner span { color: var(--muted); font-size: .9rem; }
+.date-dinner button { background: var(--accent); color: var(--on-accent); }
+.date-dinner button:hover { text-decoration: underline; }
+.poll-dates { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: .75rem; }
+.poll-dates button { min-height: 44px; }
+.eat-out { margin: .5rem .25rem 0 0; font-size: .875rem; }
+.dinner-days button + button { margin-left: .25rem; }
+.sync-settings pre { max-height: 24rem; overflow: auto; }
 .monthly-calendar { margin: 2.5rem 0; }
 .month-help { color: var(--muted); font-size: 0.875rem; }
 .month-scroll { overflow-x: auto; padding: 0.25rem; }
@@ -191,8 +206,15 @@ select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .day-empty { margin-top: 0.75rem; }
 }
 
-@media (max-width: 30rem) {
-  main { margin: 2rem auto; padding: 0 1rem; }
+@media (max-width: 34rem) {
+  main { margin: 1rem auto; padding: 0 1rem; }
+  .calendar-header h1 { font-size: 1.45rem; }
+  .calendar-header .appearance-selector label { flex-direction: column; gap: .2rem; font-size: .8rem; }
+  .view-selector { gap: .35rem; }
+  .view-selector button { padding-inline: .4rem; flex: 1 1 auto; font-size: .925rem; }
+  .sync-settings { margin-block: .35rem .65rem; }
+  .sync-summary { gap: .25rem .7rem; }
+  .date-dinner button { flex-grow: 1; }
 }
 
 :root[data-theme="dark"] {

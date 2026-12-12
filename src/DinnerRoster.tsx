@@ -7,8 +7,10 @@ import type { CalendarLabel } from "./labels";
 import { type Dinner, groceryItems, parseIngredients, formatIngredients, type DinnerPlans, type GroceryChecks } from "./dinners";
 
 import { dinnerStore, groceryStore, commit } from "./sync/calendar-data";
+import { PlaceLinks } from "./RestaurantDirectory";
+import { memberName } from "./sync/selections";
 
-export function DinnerRoster({ labels = [] }: { labels?: CalendarLabel[] }) {
+export function DinnerRoster({ labels = [], onEatOut }: { labels?: CalendarLabel[]; onEatOut?: (date: string) => void }) {
   const [availability, setAvailability] = useState<RollCall | null>(null);
   const people = labels.filter(label => label.kind === "Person");
   const [anchor, setAnchor] = useState(() => new Date());
@@ -61,10 +63,18 @@ export function DinnerRoster({ labels = [] }: { labels?: CalendarLabel[] }) {
       return <li key={key} className="day">
         <h3><time dateTime={key} aria-current={key === dateKey(new Date()) ? "date" : undefined}>{date.toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", year: "numeric" })}</time></h3>
         {dinner ? <><h4>{dinner.name}</h4>{dinner.cook && <p>Cook: {dinner.cook}</p>}{dinner.notes && <p className="dinner-notes">{dinner.notes}</p>}
+          {dinner.outing && <>
+            <p>Eating out · {dinner.outing.participants.map(memberName).join(", ")}</p>
+            {dinner.outing.restaurant.branch && dinner.outing.restaurant.address && <p>{dinner.outing.restaurant.address}</p>}
+            <PlaceLinks place={dinner.outing.restaurant} />
+          </>}
           {dinner.ingredients.length > 0 && <ul>{dinner.ingredients.map((item, index) => <li key={index}>{item.name}{item.amount ? ` — ${item.amount}` : ""}</li>)}</ul>}</> : <p>{error ? "Dinner plans unavailable" : "No dinner planned"}</p>}
         <button type="button" disabled={!!editing} aria-label={`${dinner ? "Edit" : "Plan"} dinner for ${key}`} onClick={event => {
           original.current = dinner ?? null; trigger.current = event.currentTarget; setEditing(key); setName(dinner?.name ?? ""); setCook(dinner?.cook ?? ""); setNotes(dinner?.notes ?? ""); setIngredients(formatIngredients(dinner?.ingredients ?? [])); setNotice(""); setNameError(false); setError("");
-        }}>{dinner ? "Edit dinner" : "Plan dinner"}</button>
+        }}>{dinner?.outing ? "Edit notes or remove" : dinner ? "Edit dinner" : "Plan dinner"}</button>
+        {onEatOut && <button type="button" className="eat-out" disabled={!!editing} aria-label={`Plan dinner out for ${key}`} onClick={() => onEatOut(key)}>
+          {dinner?.outing ? "View dinner out" : "Plan dinner out"}
+        </button>}
         <p className="dinner-availability" aria-live="polite" aria-atomic="true">{availability === null ? "Availability unavailable" : `${people.filter(person => availabilityFor(availability, key, person.id) === "Available").length} of ${people.length} available`}</p>
       </li>;
     })}</ol>
@@ -91,16 +101,22 @@ export function DinnerRoster({ labels = [] }: { labels?: CalendarLabel[] }) {
       event.preventDefault();
       if (!name.trim()) { setNameError(true); setError("Enter a dinner name."); nameInput.current?.focus(); return; }
       setNameError(false);
-      commit(() => dinnerStore.save(editing, { name: name.trim(), ...(cook.trim() ? { cook: cook.trim() } : {}), ...(notes.trim() ? { notes } : {}), ingredients: ingredients === formatIngredients(original.current?.ingredients ?? []) ? original.current?.ingredients ?? [] : parseIngredients(ingredients) }, original.current), () => { refresh(); setNotice(`Dinner saved for ${editing}: ${name.trim()}.`); close(); }, error => setError("Dinner could not be saved. " + error.message));
+      commit(() => dinnerStore.save(editing, {
+        name: name.trim(), ...(cook.trim() ? { cook: cook.trim() } : {}), ...(notes.trim() ? { notes } : {}),
+        ...(original.current?.outing ? { outing: original.current.outing } : {}),
+        ingredients: ingredients === formatIngredients(original.current?.ingredients ?? []) ? original.current?.ingredients ?? [] : parseIngredients(ingredients),
+      }, original.current), () => { refresh(); setNotice(`Dinner saved for ${editing}: ${name.trim()}.`); close(); }, error => setError("Dinner could not be saved. " + error.message));
     }}>
       <h3>Dinner for {editing}</h3>
       <p>Save or cancel this dinner before choosing another date or week. Escape cancels.</p>
-      <label>Dinner name <input ref={nameInput} required aria-invalid={nameError || undefined} aria-describedby={nameError ? "dinner-name-error" : undefined} value={name} onChange={event => setName(event.target.value)} /></label>
+      <label>Dinner name <input ref={nameInput} readOnly={!!original.current?.outing} required aria-invalid={nameError || undefined} aria-describedby={nameError ? "dinner-name-error" : undefined} value={name} onChange={event => setName(event.target.value)} /></label>
       {nameError && <p id="dinner-name-error">Enter a nonblank dinner name.</p>}
-      <label>Cook / person responsible (optional) <input value={cook} onChange={event => setCook(event.target.value)} /></label>
+      {!original.current?.outing && <label>Cook / person responsible (optional) <input value={cook} onChange={event => setCook(event.target.value)} /></label>}
       <label>Dinner notes (optional) <textarea value={notes} onChange={event => setNotes(event.target.value)} /></label>
-      <label>Ingredients (optional) <textarea rows={5} aria-describedby="dinner-ingredients-help" value={ingredients} onChange={event => setIngredients(event.target.value)} /></label>
-      <p id="dinner-ingredients-help">Separate ingredients with commas or new lines. For a quantity, use Rice | 1 cup. Blank entries are ignored.</p>
+      {!original.current?.outing && <>
+        <label>Ingredients (optional) <textarea rows={5} aria-describedby="dinner-ingredients-help" value={ingredients} onChange={event => setIngredients(event.target.value)} /></label>
+        <p id="dinner-ingredients-help">Separate ingredients with commas or new lines. For a quantity, use Rice | 1 cup. Blank entries are ignored.</p>
+      </>}
       <div className="week-navigation"><button type="submit">Save dinner</button><button type="button" onClick={close}>Cancel dinner</button>
         {plans[editing] && <button type="button" onClick={() => {
           if (!window.confirm(`Remove dinner for ${editing}?`)) return;

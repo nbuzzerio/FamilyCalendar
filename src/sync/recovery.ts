@@ -5,6 +5,7 @@ import { isLabel, LABELS_STORAGE_KEY } from "../labels";
 import { isEvent, isLocalDate, EVENTS_STORAGE_KEY } from "../events";
 import { DINNERS_STORAGE_KEY, GROCERIES_STORAGE_KEY } from "../dinners";
 import { classify } from "./replication";
+import { isSelection } from "../selections";
 
 async function evidence(d: Draft) {
   const store = d.tx.objectStore("evidence");
@@ -58,6 +59,15 @@ export async function restoreBackup(text: string) {
       if (c.settings.owner !== undefined && (!uuid(c.settings.owner) || !uuid(c.settings.space))) throw Error("Invalid household binding in backup.");
       s.owner = c.settings.owner as string | undefined; s.space = c.settings.space as string | undefined;
       s.directoryOwner = uuid(c.settings.directoryOwner) ? c.settings.directoryOwner : s.owner;
+      // Keep historical participant names available before the first online refresh.
+      if (s.directoryOwner && Array.isArray(c.settings.people)) {
+        s.people = [];
+        for (const p of c.settings.people) {
+          if (object(p) && uuid(p.id) && typeof p.displayName === "string" && typeof p.archived === "boolean") {
+            s.people.push({ id: p.id, displayName: p.displayName, archived: p.archived });
+          }
+        }
+      }
       if (Array.isArray(c.settings.mappings) && c.settings.mappings.every(m => Array.isArray(m) && typeof m[0] === "string" && uuid(m[1]))) s.mappings = c.settings.mappings as [string,string][];
       if (Array.isArray(c.settings.issues)) s.issues = c.settings.issues.filter((i): i is string => typeof i === "string");
       if (Array.isArray(c.settings.legacyHolds)) s.legacyHolds = c.settings.legacyHolds.filter((k): k is string => typeof k === "string");
@@ -72,6 +82,14 @@ export async function restoreBackup(text: string) {
           row.kind === "label" ? (!row.value || isLabel(row.value) && row.value.id === row.id) : row.kind === "event" ? (!row.value || isEvent(row.value) && row.value.id === row.id) : supported(snap);
         if (!localValid || d.rows.has(row.key)) { s.issues.push("Review imported " + row.key + " in the recovery file."); continue; }
         if (typeof raw.hold === "string") row.hold = raw.hold;
+        if (row.kind === "dinner-selection" && isSelection(row.value) && row.value.method === "poll") {
+          // Keep a validated three-way comparison base, never the old device's operation.
+          const ballots = raw.queue?.[0]?.ballotBase ?? raw.deferred?.ballotBase;
+          const base = { ...row.value, ballots };
+          if (isSelection(base)) row.deferred = {
+            id: crypto.randomUUID(), value: row.value, people: row.people, ballotBase: base.ballots,
+          };
+        }
         if (raw.conflict || raw.queue?.length || raw.deferred || raw.server || row.value === null) row.conflict = "Review the recovered entry and the current shared copy.";
         d.put(row);
       }

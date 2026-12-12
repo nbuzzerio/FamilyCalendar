@@ -1,6 +1,7 @@
 import { access, request, type Draft, type View } from "./database";
 import { editRow } from "./calendar-data";
 import { bytes, enqueue, keyOf, localProblem, operation, rowFor, same, supported, type Operation, type Row, type Snapshot, type Value } from "./model";
+import { compareBallots, isSelection } from "../selections";
 
 export type Result = { operationId: string; status: "accepted"; serverVersion: string } |
   { operationId: string; status: "conflict"; current: Snapshot | null; code: string } |
@@ -173,15 +174,43 @@ export function reconcile(expectedGeneration: number) {
     s.phase = "ready"; s.cursor = s.stageCursor; s.stageComplete = false; s.partialPage = false; s.caughtUp = false; staged.clear();
   }, true);
 }
+/** A generic whole-record choice must never replace a closed poll or overwrite independent votes. */
+export function selectionReview(row: Row) {
+  if (row.kind !== "dinner-selection" || !row.server) return;
+  const local = row.value, shared = row.server.value;
+  if (!isSelection(shared) || !isSelection(local)) return { warning: "Keep the shared selection. Your previous copy remains in recovery history." };
+  if (shared.status !== "open") return { warning: "The shared selection is " + shared.status + ". Late edits cannot change these results." };
+  if (local.status !== "open") return { warning: "The selection changed before confirmation. Load the latest results and confirm your decision again." };
+  if (local.method !== shared.method || local.date !== shared.date || local.createdAt !== shared.createdAt ||
+      !same(local.participants, shared.participants) || !same(local.candidates, shared.candidates)) {
+    return { warning: "These selections have different frozen details. Keep the shared copy and create a separate selection." };
+  }
+  if (shared.method !== "poll") return;
+  const base = row.queue[0]?.ballotBase ?? row.deferred?.ballotBase;
+  if (!base) return { warning: "The original poll revision is unavailable. Check the shared results before resubmitting your ballot." };
+  return { merge: compareBallots(base, local.ballots, shared.ballots) };
+}
+
 export function resolveConflict(key: string, expected: Row, choice: "local" | "shared") {
   return access("readwrite", d => {
     const row = d.rows.get(key);
     if (d.settings.phase !== "ready" || !row?.conflict || !same(row, expected)) throw Error("This comparison changed. Review the latest entries.");
     if (row.server && !supported(row.server)) throw Error("Keep the recovery export until this record format is supported.");
     if (row.hold || (choice === "local" && localProblem(row))) throw Error("Resolve the local data issue before sharing.");
+    const review = selectionReview(row);
+    if (review?.warning && choice === "local") throw Error(review.warning);
     d.archive("Before conflict decision", row);
     row.queue = []; delete row.conflict; delete row.deferred;
-    if (choice === "local") enqueue(row, !!row.server?.deleted);
+    if (review?.merge && row.server && isSelection(row.server.value)) {
+      const latest = row.server.value;
+      const ballots = choice === "local" ? review.merge.keepLocal : review.merge.keepShared;
+      install(d, row, row.server);
+      if (!same(ballots, latest.ballots)) {
+        const next = { ...latest, ballots, updatedAt: new Date().toISOString() };
+        if (bytes(next) > 65536) throw Error("The combined ballots exceed the service limit. Export a backup for review.");
+        editRow(d, row.kind, row.id, next, row.people);
+      }
+    } else if (choice === "local") enqueue(row, !!row.server?.deleted);
     else if (row.server) {
       // Reassign the label only. Existing attendance remains keyed to the original diner.
       const person = row.server.people.find(p => p.role === "label-person");

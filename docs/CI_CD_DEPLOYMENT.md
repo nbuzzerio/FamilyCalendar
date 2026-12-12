@@ -6,6 +6,8 @@ A successful push to `nbuzzerio/FamilyCalendar` on `main` authorizes the release
 
 ## Workflow and checks
 
+For the restaurant release, [update Personal Sync Service first and coordinate the Calendar clients](RESTAURANT_PLANNER.md#deployment-order). A previous Calendar build cannot reopen an upgraded IndexedDB profile.
+
 The workflow is [ci-deploy.yml](../.github/workflows/ci-deploy.yml). Both jobs use GitHub-hosted Ubuntu runners, commit-pinned actions and a read-only repository token.
 
 | Event | `check` | `deploy` |
@@ -15,12 +17,12 @@ The workflow is [ci-deploy.yml](../.github/workflows/ci-deploy.yml). Both jobs u
 | Actions → Calendar CI and deployment → Run workflow | Runs on the selected ref | Eligible only on the current `main` of the owner repository |
 
 1. Install Node **24.18.0**, pnpm **11.9.0** and the frozen Calendar lockfile with dependency installation scripts disabled.
-2. Run **79 Node regression tests**. `pnpm build` runs the TypeScript no-emit check before the pinned Vite wrapper and offline-shell generator.
+2. Run the Node regression suite. `pnpm build` runs the TypeScript no-emit check before the pinned Vite wrapper and offline-shell generator.
 3. Package the Vite manifest, its hashed dependencies, HTML, web manifest, worker and registration script. Verify entry links, stylesheet references, subpath, manifest start URL and scope, inventory and SHA-256 hashes. Local rebuilds can leave old hashed assets in `dist`. Only the current Vite graph enters the archive. Unaccounted non-asset files fail packaging.
 4. Exercise release validation, SSH sender error handling, locking, retries, rollback and retention. Run the **packaged artifact** under the production Nginx snippet with a temporary loopback TLS certificate. Headless Chromium checks startup, Month navigation, online and offline reload, IndexedDB identity, sibling storage, cookie reuse, CSRF and worker scope. The API endpoints in this fixture contain synthetic responses. A stale HTTP 200 must trigger rollback.
 5. Upload one `calendar.zip` artifact for seven days. It contains the complete current static bundle, including `.vite/manifest.json`, and a generated `release.json` with the full commit ID and file hashes. The deploy job checks the independently passed archive digest before SSH.
 
-**Extended local verification.** From Calendar on Windows run `pnpm.cmd test:sync`. The eight Chromium journeys require the prepared sibling `personal-sync-service/dist/src` and its runtime dependencies, Workout's installed `@playwright/test` and its Chromium binary. Each uses loopback and a fresh synthetic SQLite database under Calendar's ignored `.dev/sync-tests/`. They exercise the actual service, five record kinds, reconciliation, offline edits, retries, conflicts, restore and multi-device behavior. These eight tests run locally. Hosted CI uses only Calendar and public dependencies. See the [integration report](PERSONAL_SYNC_INTEGRATION_REPORT.md).
+**Extended local verification.** From Calendar on Windows run `pnpm.cmd test:sync`. The Chromium journeys require the prepared sibling `personal-sync-service/dist/src` and its runtime dependencies, Workout's installed `@playwright/test` and its Chromium binary. Each uses loopback and a fresh synthetic SQLite database under Calendar's ignored `.dev/sync-tests/`. They exercise the actual service, nine record kinds, reconciliation, offline edits, retries, conflicts, restore and multi-device behavior. Hosted CI uses only Calendar and public dependencies. See the [original integration report](PERSONAL_SYNC_INTEGRATION_REPORT.md) and [restaurant QA guide](RESTAURANT_PLANNER.md).
 
 ## How a release is activated
 
@@ -149,7 +151,7 @@ curl -fsSI https://www.nickbuzzerio.com/apps/calendar/sw.js
 
 Match `release.json.commit` to the successful run. The service worker registers relative to `/apps/calendar/`. Its scope and precache list cover Calendar files only. The browser rejects registrations targeting Workout and the API. IndexedDB, cache, lock, localStorage and channel names distinguish Calendar from Workout. Both apps share the www origin and its trust boundary. The PSS client restores the existing same-origin cookie, requests relative `/api/v1/` paths with `cache: no-store`, and supplies the in-memory CSRF token on authenticated writes.
 
-**Before any real household connection**, have the service owner confirm the *running* PSS release contains the approved `family-calendar` validators for `event`, `label`, `roll-call`, `dinner-plan` and `grocery-checks`. Match the running immutable release to the private service's reviewed validator build/deployment record. With the reference systemd unit, these read-only commands identify its process and actual working directory.
+**Before any real household connection**, have the service owner confirm the *running* PSS release accepts `event`, `label`, `roll-call`, `grocery-checks`, `dinner-plan` with optional `outing`, `restaurant`, `restaurant-preference`, `restaurant-home` and `dinner-selection` in `family-calendar`. Verify selection transitions as well. Match the running immutable release to the private service's reviewed validator build/deployment record. With the reference systemd unit, these read-only commands identify its process and actual working directory.
 
 ```bash
 systemctl show personal-sync -p MainPID -p ActiveEnterTimestamp -p WorkingDirectory
@@ -160,6 +162,8 @@ test "$pid" -gt 0 && sudo readlink -f "/proc/$pid/cwd"
 A static deployment or healthy API alone cannot establish the validator version. If a browser on this origin already has an approved Calendar binding, confirm the backend **before deploying** because that client can resume automatically. On each new connection, export and save the local backup, confirm identities and Space, consent to the download, inspect the comparison, then approve reconciliation. The release workflow grants none of those approvals. See the [first-connection procedure](PERSONAL_SYNC_INTEGRATION_REPORT.md).
 
 ## Rollback and recovery
+
+For the restaurant release, [check client and service compatibility first](RESTAURANT_PLANNER.md#deployment-order). Both automatic and manual rollback change the static files only. If any browser has opened IndexedDB version 2, choose a release supporting version 2 and the restaurant records. If the receiver returns to older assets, keep upgraded profiles closed until compatible files are served. Preserve their storage and pending work.
 
 In PuTTY, inspect the active target and retained releases. Use the known-good full SHA from a previous successful deployment. The command checks the expected active SHA under the same lock and verifies the restored site over HTTPS.
 

@@ -233,7 +233,11 @@ function harness(file, dependencies, window = {}) {
   new Function("require", "exports", "window", output)(name => {
     if (name === "react") return hooks;
     if (name === "./SyncPanel") return { SyncPanel() {} };
+    if (name === "./RestaurantDirectory") return { Restaurants() {}, PlaceLinks() {}, useOrigin: () => ({}) };
+    if (name === "./DinnerPlanner") return { DinnerPlanner() {} };
+    if (name === "./sync/selections") return { sessions: () => [], memberName: id => id };
     if (name === "./sync/calendar-data") return {
+      dinnerStore: { list: () => ({}) },
       ...dependencies["./events"], ...dependencies["./labels"], ...dependencies["./dinners"], ...(dependencies["./rollCall"] ?? rollCall),
       commit(action, saved, failed) { try { saved(action()); } catch (error) { failed(error); } },
     };

@@ -1,6 +1,6 @@
 # Family Calendar
 
-Family Calendar is a local-first React application for events, dinner attendance, dinner plans and weekly groceries. It saves on this device using IndexedDB. After setup, it shares confirmed edits through the household's Personal Sync Service.
+Family Calendar is a local-first React application for events, dinner attendance, dinner plans, restaurants and weekly groceries. It saves on this device using IndexedDB. After setup, it shares confirmed edits through the household's Personal Sync Service.
 
 ## Connect a browser
 
@@ -16,9 +16,13 @@ Dinner Roll Call uses the dinner roster's Monday through Sunday week. **Availabl
 
 Dinner plans preserve the cook as free text. Grocery rows group ingredient names across that dinner week and show each dated amount. Checkmarks synchronize per week. Removing an ingredient through a dinner edit clears its checkmark when the last dinner using it is removed from a fully loaded week.
 
+**Restaurants** keeps each branch and its household preferences separate. The roster warning names any Person labels that need attention in Advanced sync settings. Use **Set home** to compare straight-line miles or request a temporary reading for Restaurants and Dinner Planner in this tab. See [Location privacy and map options](docs/GEOCODING.md).
+
+Select a day and choose **Plan dinner out**. Confirm participants, refine the shortlist, then vote, randomize or choose directly. Use **Sync and review** to check the latest shared preferences, then **Save dinner plan** to put the restaurant on the calendar. Offline saves use local information. Reopen the planner after reconnecting to check for changes. The [restaurant implementation and QA guide](docs/RESTAURANT_PLANNER.md) covers voting conflicts, recovery, synthetic testing and the required backend-first rollout.
+
 See the [Personal Sync integration report](docs/PERSONAL_SYNC_INTEGRATION_REPORT.md) for the storage mapping, recovery procedure, local verification and release status.
 
-For an interactive synthetic household, run `pnpm.cmd dev:sync`. The command builds Calendar, starts the local service and prints its loopback address and fixture password. Each launch creates a separate database under `.dev/sync-tests/`.
+Run `pnpm.cmd dev:restaurants` for a [seeded restaurant household](docs/RESTAURANT_PLANNER.md#owner-qa) or `pnpm.cmd dev:sync` for an empty Calendar. Both commands build Calendar, start a loopback service with a fresh SQLite database under `.dev/sync-tests/` and print the address and synthetic password.
 
 ## Pinned tools
 

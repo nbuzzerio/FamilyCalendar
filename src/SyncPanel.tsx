@@ -2,14 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import { view } from "./sync/database";
 import { auth, session } from "./sync/api";
 import { beginConnection, busy, createEntry, message, pause, serviceOffline, signIn, signOut, sync } from "./sync/engine";
-import { localProblem, wireId, supported, type Value, type Link } from "./sync/model";
+import { localProblem, wireId, supported, type Value, type Link, type Row } from "./sync/model";
 import { correctId } from "./sync/calendar-data";
-import { attendanceDifferences, mapPerson, mappingNeeded, reconcile, resolveConflict, type AttendanceDecision } from "./sync/replication";
+import { attendanceDifferences, mapPerson, mappingNeeded, reconcile, resolveConflict, selectionReview, type AttendanceDecision } from "./sync/replication";
+import { isSelection } from "./selections";
+import { isPreference, isRestaurant, placeName, preferenceLabels } from "./restaurants";
+import { memberName } from "./sync/selections";
 import { exportCalendar, keepCurrentCalendar, preview, restoreBackup } from "./sync/recovery";
 
 function description(kind: string, v: Value | null | undefined) {
   if (!v) return "No saved entry";
   switch (kind) {
+    case "restaurant": return isRestaurant(v) ? [placeName(v), v.archived ? "Archived" : "Active", ...v.cuisines, v.category, v.notes].filter(Boolean).join(" · ") : "Unsupported location";
+    case "restaurant-home": return v.coordinates ? "Home set · See full comparison for coordinates" : "Home unset";
+    case "restaurant-preference": return isPreference(v.preference) ? preferenceLabels[v.preference] : "Unsupported preference";
+    case "dinner-selection": {
+      if (!isSelection(v)) return "Unsupported selection";
+      const names = new Map(v.candidates.map(c => [c.id, placeName(c)]));
+      const votes = v.participants.map(id => memberName(id) + " — " + (v.ballots[id]?.map(k => names.get(k)).join(", ") || (v.ballots[id] ? "Abstained" : "No ballot")));
+      return [v.date, v.method, v.status, v.order.length ? v.order.map(k => names.get(k)).join(" → ") : [...names.values()].join(", "),
+        ...(v.method === "poll" ? votes : [])].join(" · ");
+    }
     case "event": return [v.title, v.date, v.time || "All day", (v.recurrence as Value)?.frequency, (v.recurrence as Value)?.endDate, v.notes, v.labelId].filter(Boolean).join(" · ");
     case "label": return [v.name, v.kind, v.color].join(" · ");
     case "roll-call": case "legacy-attendance": return String(v.availability);
@@ -17,6 +30,27 @@ function description(kind: string, v: Value | null | undefined) {
     case "grocery-checks": return (v.checked as string[])?.join(", ") || "No groceries checked";
     default: return "Retained in recovery backup";
   }
+}
+function ConflictActions({ row, resolve }: { row: Row; resolve: (choice: "local" | "shared") => void }) {
+  if (row.server && !supported(row.server)) return <p>Export a backup to retain both copies for a compatible Calendar version.</p>;
+  const review = selectionReview(row);
+  if (review?.warning) return <><p>{review.warning}</p><button onClick={() => resolve("shared")}>Load shared selection</button></>;
+  if (review?.merge) {
+    const contested = review.merge.conflicts;
+    if (!contested.length) return <>
+      <p>The votes can be combined without overwriting another person’s ballot.</p>
+      <button onClick={() => resolve("shared")}>Combine independent ballots</button>
+    </>;
+    return <>
+      <p>Competing ballots for {contested.map(memberName).join(", ")}. Both choices keep all other independent edits.</p>
+      <button onClick={() => resolve("local")}>Use device ballots for these members</button>
+      <button onClick={() => resolve("shared")}>Use shared ballots for these members</button>
+    </>;
+  }
+  return <>
+    <button onClick={() => resolve("local")}>{row.server?.deleted && row.value ? "Restore my copy" : "Keep device choice"}</button>
+    <button onClick={() => resolve("shared")}>Use shared choice</button>
+  </>;
 }
 function copy(kind: string, v: Value | null | undefined, people?: Link[]) {
   try {
@@ -61,6 +95,11 @@ export function SyncPanel() {
   const spaces = s.spaces.filter(v => v.kind === "shared" && !v.archived && (!s.space || v.id === s.space));
   const selected = s.space || space || (spaces.length === 1 ? spaces[0].id : "");
   const nameFor = (kind: string, id: string) => {
+    if (kind === "restaurant-preference") {
+      const [place, person] = id.split(":");
+      const restaurant = view.rows.get("restaurant:" + place)?.value;
+      return (isRestaurant(restaurant) ? placeName(restaurant) : place) + " · " + memberName(person);
+    }
     if (kind === "roll-call") return id.slice(0,10) + " · " + (s.people.find(p => p.id === id.slice(11))?.displayName ?? id.slice(11));
     return id;
   };
@@ -71,7 +110,7 @@ export function SyncPanel() {
     }}>Sync</button><span role="status" aria-live="polite">{status}</span>
       {s.lastConfirmed && <small>Last synced <time dateTime={new Date(s.lastConfirmed).toISOString()}>{new Date(s.lastConfirmed).toLocaleString()}</time></small>}
     </div>
-    <details ref={panel} className="sync-settings"><summary>Advanced sync settings</summary>
+    <details ref={panel} id="sync-settings" className="sync-settings"><summary>Advanced sync settings</summary>
       <fieldset disabled={working}><legend>Household connection</legend>
         {auth === "signed-in" ? <button onClick={() => void act(signOut)}>Sign out</button> :
           <form onSubmit={e => { e.preventDefault(); const value = password.current!.value; password.current!.value = ""; void act(() => signIn(value)); }}>
@@ -101,7 +140,7 @@ export function SyncPanel() {
         <button disabled={!consent || !selected || s.exportedRevision !== s.localRevision} onClick={() => void act(() => beginConnection(selected))}>Download for comparison</button>
         {s.exportedRevision !== s.localRevision && <p>Export a current backup before connecting.</p>}
       </fieldset>}
-      {!!missing.length && <fieldset disabled={working || !session}><legend>Match Calendar people</legend>
+      {!!missing.length && <fieldset id="sync-matches" tabIndex={-1} disabled={working || !session}><legend>Match Calendar people</legend>
         <p>Choose the directory identity for each label. Historical attendance keeps its original label until you confirm a match. You can share other records while a match is pending.</p>
         {missing.map(id => <div key={id}><label>{String(view.rows.get("label:" + id)?.value?.name ?? "Historical label")} · {id}
           <select value={mapping.get(id) ?? ""} onChange={e => setMapping(new Map(mapping).set(id,e.target.value))}><option value="">Choose directory Person</option>
@@ -124,16 +163,14 @@ export function SyncPanel() {
           <p>Share eligible local entries and accept new shared entries. Differences stay available for a separate decision.</p>
           <button onClick={() => void act(() => reconcile(s.generation))}>Approve reconciliation</button></> : <p>Downloading entries for comparison…</p>}
       </fieldset>}
-      {!!conflicts.length && <fieldset disabled={working || s.phase !== "ready"}><legend>Conflicting entries</legend>{conflicts.map(r => <article key={r.key}>
+      {!!conflicts.length && <fieldset id="sync-conflicts" tabIndex={-1} disabled={working || s.phase !== "ready"}><legend>Conflicting entries</legend>{conflicts.map(r => <article key={r.key}>
         <h3>{r.kind} · {nameFor(r.kind,r.id)}</h3><p>{r.conflict}</p>
         <p>This device · {copy(r.kind,r.value,r.people)}</p><p>Shared · {copy(r.kind,r.server?.value,r.server?.people)}</p>
         {r.kind === "label" && r.server?.people.some(p => p.role === "label-person" && p.personId !== new Map(s.mappings).get(r.id)) &&
           <p>Using the shared Person changes this label's roster identity. Previously saved attendance stays with its original diner.</p>}
         <details><summary>Full comparison</summary><pre>{JSON.stringify({device: {value:r.value,people:r.people},shared:r.server ?? null},null,2)}</pre></details>
-        {r.server && !supported(r.server) ? <p>Export a backup to retain both copies for a compatible Calendar version.</p> : <>
-          <button onClick={() => void act(() => resolveConflict(r.key,r,"local"))}>{r.server?.deleted && r.value ? "Restore my copy" : "Keep device choice"}</button>
-          <button onClick={() => void act(() => resolveConflict(r.key,r,"shared"))}>Use shared choice</button></>}</article>)}</fieldset>}
-      {(held.length > 0 || s.issues.length > 0 || missingLabels.length > 0) && <details><summary>Records needing review</summary><ul>
+        <ConflictActions row={r} resolve={choice => void act(() => resolveConflict(r.key,r,choice))} /></article>)}</fieldset>}
+      {(held.length > 0 || s.issues.length > 0 || missingLabels.length > 0) && <details id="sync-held"><summary>Records needing review</summary><ul>
         {s.issues.map((i,n) => <li key={n}>{i}</li>)}{held.map(r => <li key={r.key}>{r.key} · {localProblem(r)}
           {!wireId(r.id) && ["event","label"].includes(r.kind) && r.value && !r.hold && <form onSubmit={e => {
             e.preventDefault(); const id = String(new FormData(e.currentTarget).get("newId") ?? "").trim();

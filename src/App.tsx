@@ -4,11 +4,15 @@ import { monthDays, upcomingEvents, weekDays, navigationDate, moveDate, watchTod
 import { labelTextColor } from "./labels";
 import { LabelManager } from "./LabelManager";
 import { AppearanceSelector } from "./AppearanceSelector";
-import { eventStore, labelStore, commit } from "./sync/calendar-data";
+import { dinnerStore, eventStore, labelStore, commit } from "./sync/calendar-data";
+import { Restaurants, useOrigin } from "./RestaurantDirectory";
+import { DinnerPlanner } from "./DinnerPlanner";
+import { sessions } from "./sync/selections";
 import { SyncPanel } from "./SyncPanel";
 import { DinnerRoster } from "./DinnerRoster";
 
 export function App() {
+  const location = useOrigin();
   const [events, setEvents] = useState(() => eventStore.list());
   const [labels, setLabels] = useState(() => labelStore.list());
   const [labelId, setLabelId] = useState("");
@@ -33,7 +37,23 @@ export function App() {
     return "week";
   });
   const [viewError, setViewError] = useState("");
+  const [directory, setDirectory] = useState(false);
+  const [planning, setPlanning] = useState("");
+  const calendarVisible = !directory && !planning;
+  const returnTo = useRef<HTMLElement | null>(null);
+  function openPlanner(date: string) {
+    returnTo.current = document.activeElement as HTMLElement;
+    setSelectedDate(date);
+    setPlanning(date);
+  }
+  function backToCalendar() {
+    setPlanning("");
+    setDirectory(false);
+    requestAnimationFrame(() => returnTo.current?.focus());
+  }
   function setView(next: "week" | "month" | "three-months") {
+    setDirectory(false);
+    setPlanning("");
     updateView(next);
     try {
       window.localStorage.setItem("family-calendar-view", next);
@@ -46,6 +66,16 @@ export function App() {
   const period = view === "three-months" ? compactStart : navigation.date;
   const month = new Date(period.getFullYear(), period.getMonth(), 1, 12);
   const selectedDate = dateKey(navigation.date);
+  const plans = dinnerStore.list();
+  const selections = sessions().filter(s => s.status !== "cancelled" && plans[s.date]?.outing?.selectionId !== s.id);
+  const openPollDates = new Set(selections.filter(s => s.method === "poll" && s.status === "open").map(s => s.date));
+  const activeSelections = selections.filter(s => s.date === selectedDate);
+  function dinnerAction(date: string) {
+    const label = openPollDates.has(date) ? "Dinner poll" : plans[date]?.outing ? plans[date].name : "Eat out";
+    return <button type="button" className="eat-out" aria-label={`${label} on ${date}`} onClick={() => openPlanner(date)}>
+      {label}
+    </button>;
+  }
   // Astra ea0da20c: selection must remain reachable when returning to 3 Months.
   function reconcileCompactRange(date: Date) {
     setCompactStart(current => {
@@ -181,10 +211,11 @@ export function App() {
     return event.recurrence && event.recurrence.frequency !== "Never" ?
       <span className="recurrence-indicator">Repeats {event.recurrence.frequency.toLowerCase()}</span> : null;
   }
-  function renderEvent(event: CalendarEvent) {
+  function renderEvent(event: CalendarEvent, index: number, list: CalendarEvent[]) {
     return <li key={`${event.id}:${event.date}`}>
       <time dateTime={event.time ? `${event.date}T${event.time}` : event.date}>{event.date} · {event.time ?? "All day"}</time> {event.title}{" "}
       {eventActions(event)}
+      {list === upcoming && list[index - 1]?.date !== event.date && dinnerAction(event.date)}
       {eventLabel(event)}
       {recurrenceIndicator(event)}
       {eventNotes(event)}
@@ -202,14 +233,30 @@ export function App() {
 
   return (
     <main>
-      <header className="calendar-header"><h1>Family Calendar</h1><SyncPanel /></header>
-      <AppearanceSelector />
-      <p>A private calendar for our family.</p>
+      <header className="calendar-header"><h1>Family Calendar</h1><AppearanceSelector /><SyncPanel /></header>
       <nav className="view-selector" aria-label="Calendar view">
-        <button type="button" aria-pressed={view === "week"} onClick={() => setView("week")}>Week</button>
-        <button type="button" aria-pressed={view === "month"} onClick={() => setView("month")}>Month</button>
-        <button type="button" aria-pressed={view === "three-months"} onClick={() => { reconcileCompactRange(navigation.date); setView("three-months"); }}>3 Months</button>
+        <button type="button" aria-pressed={calendarVisible && view === "week"} onClick={() => setView("week")}>Week</button>
+        <button type="button" aria-pressed={calendarVisible && view === "month"} onClick={() => setView("month")}>Month</button>
+        <button type="button" aria-pressed={calendarVisible && view === "three-months"} onClick={() => { reconcileCompactRange(navigation.date); setView("three-months"); }}>3 Months</button>
+        <button type="button" aria-pressed={directory} onClick={() => setDirectory(true)}>Restaurants</button>
+        {planning && directory && <button type="button" onClick={() => setDirectory(false)}>Return to dinner · {formatDate(navigation.date)}</button>}
       </nav>
+      {directory && <Restaurants location={location} />}
+      {planning && <div hidden={directory}><DinnerPlanner date={planning} location={location} onClose={backToCalendar} onRestaurants={() => setDirectory(true)} /></div>}
+      <div hidden={!calendarVisible}>
+      <div className="date-dinner">
+        <div><time dateTime={selectedDate}>{formatDate(navigation.date)}</time>
+          {plans[selectedDate] && <strong>{plans[selectedDate].outing ? "Eating out" : "Dinner"} · {plans[selectedDate].name}</strong>}
+          {!!activeSelections.length && <span>{activeSelections.map(s => s.method === "poll" ? "Restaurant poll" : s.method === "random" ? "Randomized order" : "Direct selection").join(" · ")}</span>}
+        </div>
+        <button type="button" onClick={() => openPlanner(selectedDate)}>Plan dinner out</button>
+      </div>
+      {!!openPollDates.size && <div className="poll-dates">
+        <strong>Dinner polls</strong>
+        {[...openPollDates].sort().map(date => <button key={date} type="button" onClick={() => openPlanner(date)}>
+          Review poll for {date}
+        </button>)}
+      </div>}
       {viewError && <p role="alert">{viewError}</p>}
       <p className="visually-hidden" role="status" aria-atomic="true">{view === "week" ? `Week of ${formatDate(days[0])}` : view === "month" ? monthTitle(month) : `${monthTitle(threeMonths[0])} through ${monthTitle(threeMonths[2])}`}. Selected date {formatDate(navigation.date)}.</p>
       {view === "week" ?
@@ -236,6 +283,7 @@ export function App() {
                   </time></button>
                   {isToday && <span className="today-label">Today</span>}
                 </h3>
+                {(selectedDate === dateKey(date) || plans[dateKey(date)]?.outing || openPollDates.has(dateKey(date))) && dinnerAction(dateKey(date))}
                 {visibleEvents.some(event => event.date === dateKey(date)) ?
                   <ul className="day-events">{visibleEvents.filter(event => event.date === dateKey(date)).map(event =>
                     <li key={`${event.id}:${event.date}`}>
@@ -273,6 +321,7 @@ export function App() {
                 <h3><button type="button" className="calendar-date" {...dateProps(date)}><time dateTime={key} aria-current={isToday ? "date" : undefined} aria-label={date.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })}>
                   {date.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
                 </time></button>{isToday && <span className="today-label">Today</span>}</h3>
+                {(selectedDate === key || plans[key]?.outing || openPollDates.has(key)) && dinnerAction(key)}
                 <ul className="day-events">{dayEvents.map(event => <li key={`${event.id}:${event.date}`}>
                   <button type="button" className="month-event" onClick={click => editEvent(event, click?.currentTarget)} aria-label={`Edit ${event.title}`}>
                     <time dateTime={event.time ? `${event.date}T${event.time}` : event.date}>{event.time ?? "All day"}</time>
@@ -323,6 +372,7 @@ export function App() {
         </div>
         <section id="selected-day-events" className="selected-day-events" aria-labelledby="selected-day-heading">
           <h3 id="selected-day-heading">Events for {selectedDate}</h3>
+          {dinnerAction(selectedDate)}
           {selectedEvents.length ? <ul>{selectedEvents.map(renderEvent)}</ul> : <p>No events scheduled</p>}
         </section>
       </section>}
@@ -386,7 +436,7 @@ export function App() {
           <ul>{events.filter(event => event.date < dateKey(today)).map(renderEvent)}</ul>
         </>}
       </section>
-      <DinnerRoster labels={labels} />
+      <DinnerRoster labels={labels} onEatOut={openPlanner} />
       <LabelManager labels={labels} onChange={() => setLabels(labelStore.list())} />
       <section aria-labelledby="planning-tips-heading">
         <h2 id="planning-tips-heading">Planning tips</h2>
@@ -395,6 +445,7 @@ export function App() {
           <li>Check this page together each week.</li>
         </ul>
       </section>
+      </div>
     </main>
   );
 }

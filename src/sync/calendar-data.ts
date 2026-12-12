@@ -5,28 +5,39 @@ import { weekDays } from "../calendar";
 import { dateKey, localDate } from "../events";
 import { type Availability, type RollCall } from "../rollCall";
 import { access, view, type Draft } from "./database";
-import { enqueue, keyOf, localProblem, rowFor, same, wireId, type Link, type Row, type Value } from "./model";
+import { bytes, enqueue, keyOf, localProblem, participantLinks, rowFor, same, wireId, type Link, type Row, type Value } from "./model";
+import { isSelection } from "../selections";
 
 let editing: Draft | undefined;
 function active() { return editing ?? view; }
 /** Run domain commands synchronously inside the same IndexedDB transaction as their outbox writes. */
-export function commit<T>(edit: () => T, saved: (result: T) => void, failed: (error: Error) => void) {
-  void access("readwrite", draft => {
+export function editCalendar<T>(edit: (draft: Draft) => T) {
+  return access("readwrite", draft => {
     editing = draft;
-    try { return edit(); } finally { editing = undefined; }
-  }, true).then(saved, failed);
+    try { return edit(draft); } finally { editing = undefined; }
+  }, true);
+}
+export function commit<T>(edit: () => T, saved: (result: T) => void, failed: (error: Error) => void) {
+  void editCalendar(edit).then(saved, failed);
 }
 export function editRow(d: Draft, kind: string, id: string, value: Value | null, people?: Link[]) {
   const row = d.rows.get(keyOf(kind, id)) ?? rowFor(kind, id, null);
   if (same(row.value, value) && (!people || same(people, row.people))) return;
   if (row.value && value === null) d.archive("Before local removal", row);
+  const ballotBase = kind === "dinner-selection" && isSelection(row.value) && row.value.method === "poll" ? row.value.ballots : undefined;
   row.value = value; row.revision++;
   if (people) row.people = people;
   d.settings.localRevision++; d.settings.caughtUp = false;
   if (row.deferred) d.archive("Earlier held local edit", row.deferred);
   if (d.settings.phase !== "ready" || localProblem(row)) {
-    row.deferred = { id: crypto.randomUUID(), value: structuredClone(value), people: structuredClone(row.people) };
-  } else { delete row.deferred; enqueue(row); }
+    const base = row.deferred?.ballotBase ?? ballotBase;
+    row.deferred = { id: crypto.randomUUID(), value: structuredClone(value), people: structuredClone(row.people),
+      ...(base ? { ballotBase: base } : {}) };
+  } else {
+    delete row.deferred;
+    enqueue(row);
+    if (ballotBase) row.queue[row.queue.length - 1].ballotBase = ballotBase;
+  }
   d.put(row);
 }
 function write(kind: string, id: string, value: Value | null, people?: Link[]) {
@@ -102,7 +113,8 @@ export const dinnerStore = {
   save(date: string, dinner: Dinner | null, original?: Dinner | null) {
     assertOriginal("dinner-plan", date, original);
     if (dinner && !isDinner(dinner)) throw Error("Enter a dinner name and valid ingredients.");
-    const prior = active().rows.get(keyOf("dinner-plan", date))?.value;
+    const rowBefore = active().rows.get(keyOf("dinner-plan", date));
+    const prior = rowBefore?.value;
     if (dinner && isDinner(prior) && !same(dinner.ingredients,prior.ingredients)) {
       const unmatched = [...prior.ingredients];
       dinner = { ...dinner, ingredients: dinner.ingredients.map(item => {
@@ -115,7 +127,14 @@ export const dinnerStore = {
         editing!.archive("Original ingredient metadata before dinner edit", { date, dinner:prior });
       }
     }
-    write("dinner-plan", date, dinner && preserveExtras(prior, ["name","cook","notes","ingredients"], dinner));
+    const value = dinner && preserveExtras(prior, ["name","cook","notes","ingredients","outing"], dinner);
+    let links = rowBefore?.people;
+    if (dinner?.outing || prior?.outing) {
+      if (value && bytes(value) > 65536) throw Error("This dinner exceeds the sync size limit. Shorten the notes.");
+      links = [...(links ?? []).filter(p => p.role !== "participant"), ...participantLinks(dinner?.outing?.participants ?? [])];
+      if (links.length > 64) throw Error("Too many people are linked to this dinner.");
+    }
+    write("dinner-plan", date, value, links);
     if (isDinner(prior) && !active().settings.partialPage && ["ready","local"].includes(active().settings.phase)) {
       const dates = weekDays(localDate(date)).map(dateKey), week = dates[0];
       const row = active().rows.get(keyOf("grocery-checks",week));

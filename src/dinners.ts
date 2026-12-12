@@ -1,8 +1,10 @@
 // @ts-expect-error Explicit extension supports the Node strip-types test runner.
 import { isLocalDate } from "./events.ts";
+// @ts-expect-error Explicit extension supports the Node strip-types test runner.
+import { isOuting, type Outing } from "./selections.ts";
 
 export interface Ingredient { name: string; amount?: string }
-export interface Dinner { name: string; cook?: string; notes?: string; ingredients: Ingredient[] }
+export interface Dinner { name: string; cook?: string; notes?: string; ingredients: Ingredient[]; outing?: Outing }
 export type DinnerPlans = Record<string, Dinner>;
 export const DINNERS_STORAGE_KEY = "family-calendar.dinners.v1";
 
@@ -25,7 +27,9 @@ export function isDinner(value: unknown): value is Dinner {
   return typeof dinner.name === "string" && !!dinner.name.trim() &&
     (dinner.cook === undefined || typeof dinner.cook === "string") &&
     (dinner.notes === undefined || typeof dinner.notes === "string") &&
-    Array.isArray(dinner.ingredients) && dinner.ingredients.every(item =>
+    Array.isArray(dinner.ingredients) &&
+    (dinner.outing === undefined || (isOuting(dinner.outing) && dinner.cook === undefined && dinner.ingredients.length === 0)) &&
+    dinner.ingredients.every(item =>
       item && typeof item === "object" && !Array.isArray(item) &&
       typeof item.name === "string" && !!item.name.trim() &&
       (item.amount === undefined || typeof item.amount === "string"));
