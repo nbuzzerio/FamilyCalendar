@@ -3,7 +3,10 @@ import { EVENTS_STORAGE_KEY, isEvent, isLocalDate } from "../events";
 import { LABELS_STORAGE_KEY, isLabel } from "../labels";
 import { DINNERS_STORAGE_KEY, GROCERIES_STORAGE_KEY, isDinner } from "../dinners";
 import { ROLL_CALL_STORAGE_KEY } from "../rollCall";
-import { initialSettings, object, participantLinks, rowFor, same, validChecks, validResponse, type Row, type Settings, type Value } from "./model";
+import {
+  groceryWeek, hasLocalChoice, initialSettings, keyOf, object, participantLinks, previouslyUnsupported, removedIngredientKeys,
+  rowFor, same, supported, unsupportedRecord, validChecks, validResponse, version, type Row, type Settings, type Value,
+} from "./model";
 
 export interface View { settings: Settings; rows: Map<string, Row> }
 export interface Draft extends View {
@@ -111,10 +114,73 @@ export function migrate(d: Draft, raw: RawStorage) {
     }
   }
 }
+// V1 cached unfamiliar snapshots beside a never-edited null row and advanced
+// the cursor. Check on open so profiles already upgraded to v2 also recover.
+function recognizeSharedRecords(d: Draft) {
+  const s = d.settings;
+  if (s.phase !== "ready" || !s.owner || !s.space) return;
+  for (const row of d.rows.values()) {
+    if (!previouslyUnsupported.has(row.kind)) continue;
+    if (!row.conflict && row.queue[0]?.operation?.type === "delete" && !hasLocalChoice(row)) {
+      d.archive("Unconfirmed deletion of a previously unsupported entry", row);
+      row.conflict = "An earlier Calendar queued a deletion without a local edit. Review the shared entry.";
+      d.put(row);
+      s.localRevision++;
+      s.caughtUp = false;
+    }
+    const snap = row.server;
+    if (row.conflict !== unsupportedRecord || row.revision !== 0 || row.value !== null ||
+        row.people.length || row.queue.length || row.deferred || row.hold || s.legacyHolds?.includes(row.kind) ||
+        !snap || snap.kind !== row.kind || snap.recordId !== row.id || row.key !== keyOf(row.kind, row.id) ||
+        !version(snap.serverVersion) || snap.deleted !== (snap.value === null) || !supported(snap)) continue;
+    d.archive("Before recognizing a previously unsupported shared entry", row);
+    row.value = snap.value;
+    row.people = snap.people;
+    row.revision++;
+    delete row.conflict;
+    d.put(row);
+    s.localRevision++;
+    s.caughtUp = false;
+  }
+}
+// Older versions queued speculative unchecks beside the dinner edit. They
+// lack provenance, so keep both copies for review if the ingredient matches.
+// Never rewrite an operation which may already have reached the server.
+function reviewLegacyChecks(d: Draft) {
+  if (d.settings.reviewedLegacyChecks) return;
+  d.settings.reviewedLegacyChecks = true;
+  for (const meal of d.rows.values()) {
+    if (meal.kind !== "dinner-plan" || !meal.queue.length || !isLocalDate(meal.id)) continue;
+    const checks = d.rows.get(keyOf("grocery-checks", groceryWeek(meal.id)));
+    if (!checks?.queue.length || checks.conflict) continue;
+    const removed = new Set<string>();
+    let prior = meal.server?.value;
+    for (const intent of meal.queue) {
+      for (const key of removedIngredientKeys(prior, intent.value)) removed.add(key);
+      prior = intent.value;
+    }
+    let before = checks.server?.value?.checked;
+    for (const intent of checks.queue) {
+      const after = intent.value?.checked;
+      if (Array.isArray(before) && Array.isArray(after) && before.some(key => removed.has(key) && !after.includes(key))) {
+        d.archive("Before reviewing checkmarks queued with a dinner edit", checks);
+        checks.conflict = "An older Calendar may have cleared groceries for a pending dinner. Review the dinner first, then compare the checkmarks.";
+        d.put(checks);
+        d.settings.localRevision++;
+        d.settings.caughtUp = false;
+        break;
+      }
+      before = after;
+    }
+  }
+}
+
 export async function initialize() {
   await access("readwrite", async d => {
     const archive = d.tx.objectStore("evidence");
     const original = await request<{ data: RawStorage } | undefined>(archive.get("migration"));
+    if (original) recognizeSharedRecords(d);
+    reviewLegacyChecks(d);
     let raw: RawStorage;
     try { raw = rawStorage(localStorage); }
     catch (error) {

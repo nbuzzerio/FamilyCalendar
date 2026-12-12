@@ -109,8 +109,12 @@ async function pass(force: boolean, restore: boolean, idle: boolean) {
         const changes = staging ? [] : selectBatch(view);
         try {
           const p = await api.exchange(s.device, s.space!, staging ? s.stageCursor : s.cursor, changes);
-          await access("readwrite", d => staging ? stagePage(d, p) : applyPage(d, p, changes, moreCommon));
-          if (!p.hasMore && (staging || !changes.length)) { if (moreCommon) wakeAgain = true; break; }
+          const cleanup = await access("readwrite", d => staging ? stagePage(d, p) : applyPage(d, p, changes, moreCommon));
+          // Applying the last pull can enqueue cleanup for an acknowledged meal.
+          if (!p.hasMore && !changes.length && !cleanup) {
+            if (moreCommon) wakeAgain = true;
+            break;
+          }
           if (n === 11) wakeAgain = true;
         } catch (e) {
           if (!(e instanceof api.ApiError) || e.code !== "CURSOR_RESET_REQUIRED") throw e;

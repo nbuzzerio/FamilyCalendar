@@ -1,6 +1,6 @@
 import { downloadJSON, legacyKeys, rawStorage, type RawStorage } from "../backup";
 import { access, migrate, request, type Draft } from "./database";
-import { keyOf, object, rowFor, supported, uuid, validResponse, type Link, type Row, type Snapshot } from "./model";
+import { canProveDeletion, keyOf, object, rowFor, supported, uuid, validResponse, type Link, type Row, type Snapshot } from "./model";
 import { isLabel, LABELS_STORAGE_KEY } from "../labels";
 import { isEvent, isLocalDate, EVENTS_STORAGE_KEY } from "../events";
 import { DINNERS_STORAGE_KEY, GROCERIES_STORAGE_KEY } from "../dinners";
@@ -82,6 +82,13 @@ export async function restoreBackup(text: string) {
           row.kind === "label" ? (!row.value || isLabel(row.value) && row.value.id === row.id) : row.kind === "event" ? (!row.value || isEvent(row.value) && row.value.id === row.id) : supported(snap);
         if (!localValid || d.rows.has(row.key)) { s.issues.push("Review imported " + row.key + " in the recovery file."); continue; }
         if (typeof raw.hold === "string") row.hold = raw.hold;
+        // Recovery deliberately drops old device operations. Retain an explicit
+        // pending deletion for review, never infer it from the missing value.
+        const last = raw.deferred ?? (Array.isArray(raw.queue) ? raw.queue.at(-1) : undefined);
+        if (row.value === null && object(last) && uuid(last.id) && last.value === null && canProveDeletion(row.kind, raw.revision)) {
+          row.revision++;
+          row.deferred = { id: crypto.randomUUID(), value: null, people: row.people };
+        }
         if (row.kind === "dinner-selection" && isSelection(row.value) && row.value.method === "poll") {
           // Keep a validated three-way comparison base, never the old device's operation.
           const ballots = raw.queue?.[0]?.ballotBase ?? raw.deferred?.ballotBase;

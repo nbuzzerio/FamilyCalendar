@@ -53,6 +53,77 @@ async function fits(p) {
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "planner fits the viewport");
 }
 
+test("an acknowledged dinner resumes checklist reconciliation after an interrupted download", async t => suite(t, async (f, browser) => {
+  const { p, ctx } = await connected(browser, f, true);
+  const url = "**/apps/family-calendar/exchange";
+  let edited = false;
+  await ctx.route(url, route => {
+    if (edited) return route.abort();
+    edited = route.request().postDataJSON().changes.some(op => op.kind === "dinner-plan");
+    return route.continue();
+  });
+  await button(p, "Edit dinner for " + week).click();
+  await p.getByLabel("Ingredients (optional)").fill("Corn");
+  await button(p, "Save dinner").click();
+  await expect.poll(async () => (await state(p)).s.groceryCleanup?.[week]).toEqual(["beans"]);
+  const checks = () => f.rows().find(r => r.kind === "grocery-checks");
+  assert.equal(checks().revision, 1);
+  assert.equal((await findRow(p, "dinner-plan:" + week)).queue.length, 0);
+  await p.reload();
+  await expect(status(p)).toHaveText("Offline", { timeout: 15000 });
+  exchange(f, [
+    put("dinner-plan", tuesday, { ...rice, ingredients: [...rice.ingredients, { name: "Carrots" }] }, [], "1"),
+    put("grocery-checks", week, { checked: ["beans", "brown rice", "carrots"] }, [], "1"),
+  ]);
+  await ctx.unroute(url);
+  await pull(p);
+  await synced(p);
+  assert.deepEqual(JSON.parse(checks().payload).checked, ["brown rice", "carrots"]);
+  assert.equal(checks().revision, 3);
+  assert.equal((await state(p)).s.groceryCleanup, undefined);
+}));
+
+test("a rejected dinner edit leaves checks alone and a reviewed retry uses the latest week", async t => suite(t, async (f, browser) => {
+  const { p, ctx } = await connected(browser, f, true);
+  // Send one invalid meal to the real service. The on-device edit stays valid for a deliberate retry.
+  const url = "**/apps/family-calendar/exchange";
+  let rejected;
+  await ctx.route(url, route => {
+    const page = route.request().postDataJSON();
+    const op = page.changes.find(change => change.kind === "dinner-plan");
+    if (!op || rejected) return route.continue();
+    rejected = op.operationId;
+    op.value.name = "";
+    return route.continue({ postData: JSON.stringify(page) });
+  });
+  await button(p, "Edit dinner for " + week).click();
+  await p.getByLabel("Ingredients (optional)").fill("Corn");
+  await button(p, "Save dinner").click();
+  await settings(p);
+  const card = p.getByRole("group", { name: "Conflicting entries" }).locator("article");
+  await expect(card).toContainText("INVALID_PAYLOAD", { timeout: 15000 });
+  const checks = () => f.rows().find(r => r.kind === "grocery-checks");
+  assert.equal(checks().revision, 1);
+  assert.deepEqual(JSON.parse(checks().payload).checked, ["beans", "brown rice"]);
+  assert.deepEqual(JSON.parse(f.rows().find(r => r.kind === "dinner-plan" && r.id === week).payload), soup);
+  assert.equal((await findRow(p, "dinner-plan:" + week)).queue[0].id, rejected);
+
+  // Another device now needs Beans on Tuesday and checks a separate item.
+  const checked = ["beans", "brown rice", "carrots"];
+  exchange(f, [
+    put("dinner-plan", tuesday, { ...rice, ingredients: [...rice.ingredients, { name: "BEANS" }, { name: "Carrots" }] }, [], "1"),
+    put("grocery-checks", week, { checked }, [], "1"),
+  ]);
+  await button(card, "Keep device choice").click();
+  await synced(p);
+  const saved = f.rows().find(r => r.kind === "dinner-plan" && r.id === week);
+  assert.equal(saved.revision, 2);
+  assert.equal(JSON.parse(saved.payload).ingredients[0].name, "Corn");
+  assert.equal(checks().revision, 2);
+  assert.deepEqual((await findRow(p, "grocery-checks:" + week)).value.checked, checked);
+  assert.deepEqual(JSON.parse(checks().payload).checked, checked);
+}));
+
 test("local dates, attendance and shortlist lead to deliberate dinner replacement with history", async t => suite(t, async (f, browser) => {
   const [east, west, pier] = seed(f);
   const { p } = await connected(browser, f, true);
@@ -109,12 +180,18 @@ test("local dates, attendance and shortlist lead to deliberate dinner replacemen
   await expect(button(p, "Choose " + name(west))).toBeDisabled();
   await button(p, "Choose " + name(pier)).click();
   await fits(p);
+  const startWrite = f.requests.length;
   f.faults.loseNextWrite = true;
   p.once("dialog", d => d.accept());
   await button(p, "Save dinner plan").click();
   await expect(planner(p).locator(".dp-plan")).toContainText(name(pier));
   await synced(p);
   assert.ok(f.requests.some(r => r.lost));
+  const writes = f.requests.slice(startWrite).filter(r => r.body?.changes?.length);
+  const meals = writes.filter(r => r.body.changes.some(op => op.kind === "dinner-plan"));
+  assert.equal(meals[0].lost, true);
+  assert.deepEqual(meals[0].body.changes, meals[1].body.changes);
+  assert.ok(writes.findIndex(r => r.body.changes.some(op => op.kind === "grocery-checks")) > writes.indexOf(meals[1]));
   const plan = (await findRow(p, "dinner-plan:" + week)).value;
   assert.equal(plan.name, name(pier)); assert.equal(plan.notes, soup.notes); assert.equal(plan.utensils, soup.utensils);
   assert.equal(plan.cook, undefined); assert.deepEqual(plan.ingredients, []);

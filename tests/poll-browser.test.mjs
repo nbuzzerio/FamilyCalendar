@@ -192,3 +192,59 @@ test("a single-candidate poll stays frozen through roster and directory edits an
   assert.equal(f.ops().some(op => op.operation_id === pending),false);
   assert.equal(f.rows().some(r => r.kind === "dinner-plan"),false);
 }));
+
+test("a cancelled poll flags an offline dinner without changing the plan or votes", async t=>suite(t, async(f,browser)=>{
+  const {p,phone,ctx}=await setup(f,browser);
+  await identify(p,f.people[0]); await voteFor(p,"Basil"); await button(p,"Submit ballot").click(); await expect(planner(p)).toContainText("Ballot saved"); await synced(p);
+  await close(p); await expect(button(p,"Choose Basil")).toBeVisible(); await synced(p); await pull(phone);
+  const closed=latest(f);
+  assert.equal(closed.status,"closed");
+  await button(phone,"Choose Basil").click(); await button(phone,"Sync and review").click();
+  await expect(planner(phone)).toContainText("Eligibility checked against household sync");
+  await ctx.setOffline(true); await expect(planner(phone)).toContainText("Local eligibility only");
+  p.once("dialog",d=>d.accept()); await button(p,"Cancel selection").click();
+  await expect(planner(p)).toContainText("Cancelled selections"); await synced(p);
+  assert.equal(latest(f).status,"cancelled");
+  await button(phone,"Save dinner plan").click();
+  await expect(planner(phone)).toContainText("Dinner plan saved");
+  assert.equal((await findRow(phone,"dinner-plan:"+week)).queue.length,1);
+  await ctx.setOffline(false); await synced(phone); await pull(p); await synced(p);
+  for(const c of [p,phone]) {
+    const s=await findRow(c,"dinner-selection:"+closed.id), d=await findRow(c,"dinner-plan:"+week);
+    const plan = planner(c).locator(".dp-plan");
+    await expect(plan.getByRole("status")).toContainText("The selection for this dinner was cancelled.");
+    await expect(plan).toContainText("Your saved plan stays in place");
+    assert.equal(d.value.name,"Basil");
+    assert.deepEqual(s.value.ballots,closed.ballots);
+    assert.equal(s.value.status,"cancelled"); assert.equal(d.value.outing.selectionId,s.id);
+  }
+  const before = f.rows().find(r => r.kind === "dinner-plan");
+  await button(phone,"Review a new selection").click();
+  await expect(button(phone,"Confirm participants")).toBeVisible();
+  assert.deepEqual(f.rows().find(r => r.kind === "dinner-plan"),before);
+}));
+
+test("losing an offline dinner replacement keeps the retained Soup and checked Beans", async t=>suite(t, async(f,browser)=>{
+  const {p,phone,ctx}=await setup(f,browser);
+  const soup={name:"Soup",cook:"Chef",ingredients:[{name:"Beans",amount:"1 tin"}]};
+  const seed=f.exchange([put("dinner-plan",week,soup)]);
+  assert.equal(seed.acceptedOperationIds.length,1);
+  await pull(p); await pull(phone); await close(p); await expect(button(p,"Choose Basil")).toBeVisible(); await synced(p); await pull(phone);
+  await button(phone,"Choose Basil").click(); await ctx.setOffline(true); await expect(planner(phone)).toContainText("Local eligibility only");
+  await button(p,"Back to calendar").click(); await button(p,"Edit dinner for "+week).click();
+  await p.locator(".dinner-form").getByLabel("Dinner notes").fill("Bring a spoon");
+  await button(p,"Save dinner").click(); await expect(p.locator(".dinner-form")).toHaveCount(0); await synced(p);
+  await expect(p.locator(".grocery-checklist input").first()).toBeChecked(); assert.deepEqual((await findRow(p,"grocery-checks:"+week)).value.checked,["beans","brown rice"]);
+  phone.once("dialog",d=>d.accept()); await button(phone,"Save dinner plan").click();
+  await expect(planner(phone)).toContainText("Dinner plan saved"); await ctx.setOffline(false);
+  await expect(conflict(phone).filter({hasText:"dinner-plan"})).toBeVisible({timeout:12000});
+  await pull(p); await synced(p);
+  await expect(p.locator(".grocery-checklist input").first()).toBeChecked();
+  assert.deepEqual(JSON.parse(f.rows().find(r => r.kind === "grocery-checks").payload).checked,["beans","brown rice"]);
+  await button(phone,"Use shared choice").click(); await synced(phone); await pull(p);
+  for (const c of [p,phone]) {
+    assert.deepEqual((await findRow(c,"dinner-plan:"+week)).value,{...soup,notes:"Bring a spoon"});
+    assert.deepEqual((await findRow(c,"grocery-checks:"+week)).value.checked,["beans","brown rice"]);
+  }
+  assert.equal(f.rows().find(r => r.kind === "grocery-checks").revision,1);
+}));

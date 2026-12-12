@@ -43,6 +43,115 @@ test("IndexedDB v1 upgrades in place, keeps pending work and prevents older writ
   assert.equal(f.rows().length,0);
 }));
 
+test("opening a profile recognizes only untouched supported placeholders and keeps ambiguous copies safe", async t => suite(t,async (f,browser) => {
+  const {p} = await device(browser,f,{sharedSession:true});
+  await connect(p,f); await approve(p);
+  const location = { id:crypto.randomUUID(), name:"Sage", cuisines:[], archived:false };
+  const {archived, ...place} = location;
+  const personId = f.people[0].id, id = crypto.randomUUID(), now = new Date().toISOString();
+  const entries = [
+    put("restaurant",location.id,location),
+    put("restaurant-home","home",{ coordinates:{lat:40,lng:-73} }),
+    put("restaurant-preference",location.id+":"+personId,{ preference:"likes" },[{ personId,role:"diner" }]),
+    put("dinner-selection",id,{ id, date:week, createdAt:now, updatedAt:now, participants:[personId],
+      candidates:[place], method:"direct", status:"open", order:[], ballots:{} },[{ personId,role:"participant" }]),
+    put("restaurant",id,{...location,id,name:"Ambiguous"}),
+  ];
+  assert.equal(f.exchange(entries).acceptedOperationIds.length,entries.length);
+  await pull(p); await syncedProfile(p);
+  const before = await state(p);
+  // Recreate the persisted v1 representation after it consumed the page.
+  await p.evaluate(async ambiguous => {
+    const db = await new Promise((ok,fail) => {
+      const r = indexedDB.open("family-calendar-sync"); r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error);
+    });
+    const tx = db.transaction("records","readwrite"), store = tx.objectStore("records");
+    const read = store.getAll();
+    read.onsuccess = () => {
+      for (const row of read.result) store.put({ ...row, value:null, people:[], revision:row.key === ambiguous ? 1 : 0,
+        conflict:"Unsupported shared record. Original copy retained for recovery." },row.key);
+    };
+    await new Promise((ok,fail) => { tx.oncomplete = ok; tx.onabort = () => fail(tx.error); }); db.close();
+  }, "restaurant:"+id);
+  await p.reload(); await settings(p);
+  const cards = p.getByRole("group",{name:"Conflicting entries"}).locator("article");
+  await expect(cards).toHaveCount(1); await expect(cards).toContainText("Ambiguous");
+  await expect(button(cards,"Keep device choice")).toHaveCount(0);
+  await button(cards,"Use shared choice").click(); await syncedProfile(p);
+  const after = await state(p);
+  for (const row of before.rows) {
+    const recovered = after.rows.find(r => r.key === row.key);
+    assert.deepEqual(recovered.value,row.value); assert.deepEqual(recovered.people,row.people);
+    assert.deepEqual(recovered.queue,[]); assert.equal(recovered.conflict,undefined);
+  }
+  assert.equal(after.archives,before.archives+5);
+  assert.equal(f.ops().length,5); assert.ok(f.rows().every(r => r.revision === 1 && !r.deleted));
+}));
+
+test("an older outbox cannot silently delete a placeholder or clear a retained dinner's checks", async t => suite(t,async (f,browser) => {
+  const {p,ctx} = await device(browser,f,{sharedSession:true});
+  await connect(p,f); await approve(p);
+  const place = { id:crypto.randomUUID(), name:"Sage", cuisines:[], archived:false };
+  const checked = ["beans","brown rice"];
+  assert.equal(f.exchange([put("restaurant",place.id,place), put("dinner-plan",week,meal),
+    put("grocery-checks",week,{checked})]).acceptedOperationIds.length,3);
+  await pull(p); await syncedProfile(p); await ctx.setOffline(true);
+  const prior = await state(p);
+  delete prior.s.reviewedLegacyChecks;
+  const stale = [
+    {operationId:crypto.randomUUID(), kind:"restaurant", recordId:place.id, baseServerVersion:"1", type:"delete"},
+    put("dinner-plan",week,{name:"Corn",ingredients:[]},[],"1"),
+    put("grocery-checks",week,{checked:["brown rice"]},[],"1"),
+  ];
+  for (const op of stale) {
+    const row = prior.rows.find(r => r.kind === op.kind);
+    row.value = op.value ?? null; row.revision = op.type === "delete" ? 0 : 2;
+    row.queue = [{id:op.operationId, value:row.value, people:[], operation:op}];
+  }
+  await p.evaluate(async ({rows,s}) => {
+    const db = await new Promise((ok,fail) => {
+      const r = indexedDB.open("family-calendar-sync"); r.onsuccess = () => ok(r.result); r.onerror = () => fail(r.error);
+    });
+    const tx = db.transaction(["records","settings"],"readwrite");
+    for (const row of rows) tx.objectStore("records").put(row,row.key);
+    tx.objectStore("settings").put(s,"calendar");
+    await new Promise((ok,fail) => { tx.oncomplete = ok; tx.onabort = () => fail(tx.error); }); db.close();
+  },prior);
+  assert.equal(f.exchange([put("dinner-plan",week,{...meal,notes:"Keep Soup"},[],"1")]).acceptedOperationIds.length,1);
+  await p.reload(); await ctx.setOffline(false); await settings(p);
+  const cards = p.getByRole("group",{name:"Conflicting entries"}).locator("article");
+  await expect(cards).toHaveCount(3,{timeout:15000});
+  const restaurant = cards.filter({hasText:"restaurant"});
+  await expect(button(restaurant,"Keep device choice")).toHaveCount(0);
+  for (const op of stale) assert.deepEqual((await findRow(p,op.kind+":"+op.recordId)).queue[0].operation,op);
+  await button(restaurant,"Use shared choice").click();
+  await button(cards.filter({hasText:"dinner-plan"}),"Use shared choice").click();
+  await button(cards.filter({hasText:"grocery-checks"}),"Use shared choice").click();
+  await syncedProfile(p);
+  assert.equal(f.ops().length,5);
+  assert.deepEqual((await findRow(p,"restaurant:"+place.id)).value,place);
+  assert.deepEqual((await findRow(p,"grocery-checks:"+week)).value.checked,checked);
+  assert.equal((await findRow(p,"dinner-plan:"+week)).value.notes,"Keep Soup");
+}));
+
+test("a deliberate local dinner deletion can still win a conflict after restart", async t => suite(t,async (f,browser) => {
+  const {p,ctx} = await device(browser,f,{raw:legacy,sharedSession:true});
+  await connect(p,f,true); await approve(p);
+  await ctx.setOffline(true);
+  await button(p,"Edit dinner for "+week).click(); p.once("dialog",d=>d.accept());
+  await button(p,"Remove dinner").click();
+  await waitFor(async () => (await findRow(p,"dinner-plan:"+week)).queue[0]?.operation.type === "delete","saved delete intent");
+  assert.equal(f.exchange([put("dinner-plan",week,{...meal,notes:"Changed"},[],"1")]).acceptedOperationIds.length,1);
+  await p.reload(); await ctx.setOffline(false); await settings(p);
+  const card = p.getByRole("group",{name:"Conflicting entries"}).locator("article").filter({hasText:"dinner-plan"});
+  await expect(card).toContainText("Changed",{timeout:15000});
+  await button(card,"Keep device choice").click(); await syncedProfile(p);
+  assert.equal(f.rows().find(r=>r.kind==="dinner-plan").deleted,1);
+  assert.deepEqual((await findRow(p,"grocery-checks:"+week)).value.checked,["brown rice"]);
+}));
+
+const syncedProfile = p => expect(status(p)).toHaveText("Synced",{timeout:15000});
+
 test("complete migration, household consent and two-way daily use", async t => suite(t,async (f,browser) => {
   const {p,ctx} = await device(browser,f,{raw:legacy});
   await expect(status(p)).toHaveText("Sign in required");
@@ -197,6 +306,7 @@ test("initial divergence, explicit attendance conflicts, dinner edits and weekly
   await button(p,"Edit dinner for "+week).click(); p.once("dialog",d=>d.accept());
   await button(p,"Remove dinner").click();
   await waitFor(() => f.rows().some(r => r.kind === "dinner-plan" && r.deleted),"cleared dinner tombstone");
+  await syncedProfile(p); // The dependent checklist now has its own later acknowledgement.
   assert.deepEqual(JSON.parse(f.rows().find(r => r.kind === "grocery-checks").payload).checked,["brown rice"]);
   assert.equal(f.rows().find(r => r.kind === "roll-call").deleted,0);
   const localLabel = await findRow(p,"label:robin-a");

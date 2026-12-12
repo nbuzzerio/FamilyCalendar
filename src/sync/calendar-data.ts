@@ -5,7 +5,7 @@ import { weekDays } from "../calendar";
 import { dateKey, localDate } from "../events";
 import { type Availability, type RollCall } from "../rollCall";
 import { access, view, type Draft } from "./database";
-import { bytes, enqueue, keyOf, localProblem, participantLinks, rowFor, same, wireId, type Link, type Row, type Value } from "./model";
+import { bytes, enqueue, groceryWeek, removedIngredientKeys, keyOf, localProblem, participantLinks, rowFor, same, wireId, type Link, type Row, type Value } from "./model";
 import { isSelection } from "../selections";
 
 let editing: Draft | undefined;
@@ -135,18 +135,51 @@ export const dinnerStore = {
       if (links.length > 64) throw Error("Too many people are linked to this dinner.");
     }
     write("dinner-plan", date, value, links);
-    if (isDinner(prior) && !active().settings.partialPage && ["ready","local"].includes(active().settings.phase)) {
-      const dates = weekDays(localDate(date)).map(dateKey), week = dates[0];
-      const row = active().rows.get(keyOf("grocery-checks",week));
-      if (row?.value && Array.isArray(row.value.checked)) {
-        const available = new Set(groceryItems(dinnerStore.list(),dates).map(item => item.key));
-        const removed = new Set(prior.ingredients.map(i => i.name.trim().toLowerCase()).filter(key => !available.has(key)));
-        const checked = row.value.checked.filter(key => !removed.has(key));
-        if (checked.length !== row.value.checked.length) write("grocery-checks",week,{ ...row.value, checked });
-      }
+    // A local-only calendar has no server acknowledgement to wait for.
+    // Connected calendars project visible groceries immediately but leave
+    // the persisted checks intact until the meal actually wins its revision.
+    if (active().settings.phase === "local" && !active().settings.space && isDinner(prior)) {
+      rememberRemovedIngredients(editing!, date, prior, dinner);
+      reconcileRemovedIngredients(editing!);
     }
   },
 };
+export function rememberRemovedIngredients(d: Draft, date: string, prior: unknown, next: unknown) {
+  const removed = removedIngredientKeys(prior, next);
+  if (!removed.length) return;
+  const week = groceryWeek(date);
+  const pending = d.settings.groceryCleanup ??= {};
+  pending[week] = [...new Set([...(pending[week] ?? []), ...removed])];
+}
+
+// Run inside the same durable transaction as the final download. Only remove
+// the affected keys, using the latest checks and every settled meal that week.
+export function reconcileRemovedIngredients(d: Draft) {
+  const pending = d.settings.groceryCleanup;
+  if (!pending || d.settings.partialPage || d.settings.legacyHolds?.some(k => k === "dinner-plan" || k === "grocery-checks")) return false;
+  let changed = false;
+  for (const [week, candidates] of Object.entries(pending)) {
+    const dates = weekDays(localDate(week)).map(dateKey);
+    const checks = d.rows.get(keyOf("grocery-checks", week));
+    const meals = dates.map(day => d.rows.get(keyOf("dinner-plan", day)));
+    if ([checks, ...meals].some(r => r && (r.conflict || r.hold || (d.settings.phase === "ready" &&
+        (r.queue.length || r.deferred || localProblem(r)))))) continue;
+    delete pending[week];
+    if (!checks?.value || !Array.isArray(checks.value.checked)) continue;
+    const plans: DinnerPlans = {};
+    for (const meal of meals) if (meal && isDinner(meal.value)) plans[meal.id] = meal.value;
+    const removed = new Set(candidates);
+    for (const item of groceryItems(plans, dates)) removed.delete(item.key);
+    const checked = checks.value.checked.filter(k => !removed.has(k));
+    if (checked.length !== checks.value.checked.length) {
+      editRow(d, "grocery-checks", week, { ...checks.value, checked });
+      changed = true;
+    }
+  }
+  if (!Object.keys(pending).length) delete d.settings.groceryCleanup;
+  return changed;
+}
+
 function checks(): GroceryChecks {
   return Object.fromEntries(fromKind<{checked:string[]}>("grocery-checks").map(([week, value]) => [week, value.checked]));
 }

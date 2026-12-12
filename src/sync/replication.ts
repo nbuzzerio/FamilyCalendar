@@ -1,6 +1,6 @@
 import { access, request, type Draft, type View } from "./database";
-import { editRow } from "./calendar-data";
-import { bytes, enqueue, keyOf, localProblem, operation, rowFor, same, supported, type Operation, type Row, type Snapshot, type Value } from "./model";
+import { editRow, reconcileRemovedIngredients, rememberRemovedIngredients } from "./calendar-data";
+import { bytes, enqueue, hasLocalChoice, unsupportedRecord, keyOf, localProblem, operation, rowFor, same, supported, type Operation, type Row, type Snapshot, type Value } from "./model";
 import { compareBallots, isSelection } from "../selections";
 
 export type Result = { operationId: string; status: "accepted"; serverVersion: string } |
@@ -95,7 +95,7 @@ function applySnapshot(d: Draft, snap: Snapshot) {
   if (row.server && BigInt(row.server.serverVersion) > BigInt(snap.serverVersion)) return;
   const previous = row.server;
   row.server = snap;
-  if (!supported(snap)) row.conflict = "Unsupported shared record. Original copy retained for recovery.";
+  if (!supported(snap)) row.conflict = unsupportedRecord;
   else if (row.deferred && !equalsRemote(row,snap)) row.conflict = "Compare the shared entry with the held local edit.";
   else if (!row.conflict && !row.queue.length) {
     if ((row.value && localProblem(row)) || (row.value && !previous && !equalsRemote(row, snap))) row.conflict = "Compare this local entry with the shared entry.";
@@ -110,6 +110,9 @@ export function applyPage(d: Draft, page: Page, sent: Operation[], commonPending
     if (!row || r.operationId !== op.operationId || !same(row.queue[0]?.operation, op)) throw Error("Acknowledgement mismatch. The original operations are retained.");
     if (r.status === "accepted") {
       const accepted = row.queue.shift()!;
+      if (op.kind === "dinner-plan" && row.server?.serverVersion === op.baseServerVersion) {
+        rememberRemovedIngredients(d, row.id, row.server.value, accepted.value);
+      }
       const snap = { kind: row.kind, recordId: row.id, schemaVersion: 1, value: accepted.value, people: accepted.people, deleted: op.type === "delete", serverVersion: r.serverVersion };
       if (!row.server || BigInt(row.server.serverVersion) <= BigInt(r.serverVersion)) row.server = snap;
       const next = row.queue[0];
@@ -126,12 +129,17 @@ export function applyPage(d: Draft, page: Page, sent: Operation[], commonPending
   for (const snap of page.changes) applySnapshot(d, snap);
   const s = d.settings;
   s.cursor = page.cursor; s.partialPage = page.hasMore; s.error = undefined; s.failures = 0; s.retryAt = 0;
-  if (!commonPending && !page.hasMore && !sent.length) s.lastPoll = Date.now();
-  s.caughtUp = !commonPending && !page.hasMore && !sent.length && !s.issues.length && !s.legacyHolds?.length && ![...d.rows.values()].some(r => r.queue.length || r.conflict || localProblem(r));
+  const complete = !commonPending && !page.hasMore && !sent.length;
+  const cleanup = complete && reconcileRemovedIngredients(d);
+  if (complete) s.lastPoll = Date.now();
+  s.caughtUp = complete && !s.issues.length && !s.legacyHolds?.length && ![...d.rows.values()].some(r => r.queue.length || r.conflict || localProblem(r));
   if (s.caughtUp) s.lastConfirmed = Date.now();
+  return cleanup;
 }
 export function startRecovery(d: Draft) {
   d.archive("Before server recovery", { settings: d.settings, records: [...d.rows.values()] });
+  // A restored server can have a different history from the acknowledged meals.
+  delete d.settings.groceryCleanup;
   d.settings.phase = "recovery"; d.settings.stageCursor = null; d.settings.stageComplete = false; d.settings.caughtUp = false;
   d.tx.objectStore("staged").clear();
 }
@@ -162,7 +170,7 @@ export function reconcile(expectedGeneration: number) {
       const row = old ?? rowFor(snap!.kind, snap!.recordId, null);
       const decision = classify(old, snap, s.phase === "recovery");
       row.server = snap;
-      if (decision === "unsupported") row.conflict = "Unsupported shared record. Original copy retained for recovery.";
+      if (decision === "unsupported") row.conflict = unsupportedRecord;
       else if (decision === "compare") row.conflict = "Compare the saved copies before sharing.";
       else if (snap) { install(d, row, snap); delete row.deferred; }
       else if (!localProblem(row) && !row.queue.length) {
@@ -197,6 +205,7 @@ export function resolveConflict(key: string, expected: Row, choice: "local" | "s
     if (d.settings.phase !== "ready" || !row?.conflict || !same(row, expected)) throw Error("This comparison changed. Review the latest entries.");
     if (row.server && !supported(row.server)) throw Error("Keep the recovery export until this record format is supported.");
     if (row.hold || (choice === "local" && localProblem(row))) throw Error("Resolve the local data issue before sharing.");
+    if (choice === "local" && !hasLocalChoice(row)) throw Error("No local change was saved. Review the shared copy.");
     const review = selectionReview(row);
     if (review?.warning && choice === "local") throw Error(review.warning);
     d.archive("Before conflict decision", row);

@@ -43,6 +43,18 @@ export function isSelection(v: unknown): v is Selection {
       Array.isArray(votes) && unique(votes) && votes.every(k => ids.has(k)));
 }
 
+/** Check the frozen identities. A later directory edit can legitimately change a place's details. */
+export function outingSelectionWarning(date: string, outing: Outing, selection: unknown): string | undefined {
+  if (!isSelection(selection) || selection.id !== outing.selectionId) return "The linked selection is unavailable on this device.";
+  if (selection.status === "cancelled") return "The selection for this dinner was cancelled.";
+  if (selection.date !== date || selection.participants.length !== outing.participants.length ||
+      !selection.participants.every(id => outing.participants.includes(id)) ||
+      !selection.candidates.some(place => place.id === outing.restaurant.id)) {
+    return "The linked selection has a different date, group or shortlist.";
+  }
+  if (selection.method === "poll" && selection.status !== "closed") return "The linked poll is still open.";
+}
+
 /** Fisher–Yates on a copy. Only creation and an explicit reshuffle call this. */
 export function shuffle(ids: string[], random = Math.random) {
   const order = ids.slice();

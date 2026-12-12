@@ -6,7 +6,7 @@ import {
 } from "./restaurants";
 import { PlaceDetails, PlaceLinks, type useOrigin } from "./RestaurantDirectory";
 import { HouseholdWarning } from "./HouseholdWarning";
-import { results, type Selection } from "./selections";
+import { outingSelectionWarning, results, type Selection } from "./selections";
 import { auth } from "./sync/api";
 import { dinnerStore } from "./sync/calendar-data";
 import { view } from "./sync/database";
@@ -38,8 +38,11 @@ function sessionTitle(s: Selection) {
   return s.status === "open" ? "Open poll" : pending ? "Poll closure pending" : "Closed poll";
 }
 
-function ExistingPlan({ dinner, planner }: { dinner: Dinner; planner: Planner }) {
+function ExistingPlan({ date, dinner, planner, startNew }: { date: string; dinner: Dinner; planner: Planner; startNew: () => void }) {
   const outing = dinner.outing;
+  const linked = outing && view.rows.get(keyOf("dinner-selection", outing.selectionId));
+  const warning = outing && (outingSelectionWarning(date, outing, linked?.value) ||
+    (linked?.conflict || linked?.hold ? "The linked selection needs review in Advanced sync settings." : undefined));
   const reasons = outing ? exclusionReasons(planner.restaurants.find(r => r.id === outing.restaurant.id),
     outing.participants, planner.preferences, memberName) : [];
   return <section className="dp-plan" aria-label="Current dinner plan">
@@ -55,6 +58,10 @@ function ExistingPlan({ dinner, planner }: { dinner: Dinner; planner: Planner })
       {dinner.notes && <p className="dinner-notes">{dinner.notes}</p>}
     </div>
     {outing && <PlaceLinks place={outing.restaurant} />}
+    {warning && <div className="dp-warning">
+      <p role="status"><strong>Review this dinner.</strong> {warning} Your saved plan stays in place unless you confirm a change.</p>
+      <button disabled={planner.working} onClick={startNew}>Review a new selection</button>
+    </div>}
     {!!reasons.length && <p className="dp-warning" role="status">
       <strong>Check this outing.</strong> {reasons.join(" · ")}. Your saved plan is unchanged.
     </p>}
@@ -112,7 +119,7 @@ function PlannerForDate({ date, location, onClose, onRestaurants }: Props) {
     </header>
     <HouseholdWarning />
     {stale && <p className="dp-help">{offline ? "Offline" : paused ? "Sync paused" : "Sync incomplete"} · Using the data on this device. Other household changes may be missing.</p>}
-    {dinner && <ExistingPlan dinner={dinner} planner={planner} />}
+    {dinner && <ExistingPlan date={date} dinner={dinner} planner={planner} startNew={() => { open("new"); heading.current?.focus(); }} />}
     {plan?.conflict ? <p role="alert">Dinner plan conflict. Compare both plans in Advanced sync settings.</p> :
       (!!plan?.queue.length || plan?.deferred) && <p className="dp-help">Dinner plan changes pending sync</p>}
     {(active.length > 1 || (active.length === 1 && active[0] !== session)) && <section>

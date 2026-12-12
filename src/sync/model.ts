@@ -1,4 +1,5 @@
-import { isEvent, isLocalDate } from "../events";
+import { dateKey, isEvent, isLocalDate, localDate } from "../events";
+import { weekDays } from "../calendar";
 import { isLabel } from "../labels";
 import { isDinner } from "../dinners";
 import { isPoint, isPreference, isRestaurant } from "../restaurants";
@@ -11,11 +12,31 @@ export type Snapshot = { kind: string; recordId: string; schemaVersion: number; 
 export type Operation = { operationId: string; type: "put" | "delete"; kind: string; recordId: string; baseServerVersion: string | null; value?: Value; people?: Link[]; schemaVersion?: 1; resurrect?: true };
 export type Intent = { id: string; value: Value | null; people: Link[]; operation?: Operation; ballotBase?: Ballots };
 export type Row = { key: string; kind: string; id: string; value: Value | null; people: Link[]; revision: number; queue: Intent[]; deferred?: Intent; server?: Snapshot; conflict?: string; hold?: string };
+export const unsupportedRecord = "Unsupported shared record. Original copy retained for recovery.";
+
+export const previouslyUnsupported = new Set(["restaurant", "restaurant-home", "restaurant-preference", "dinner-selection"]);
+
+// The previous conflict action could enqueue a delete without a local edit.
+// A genuine edit increments revision, even when made offline.
+export function canProveDeletion(kind: string, revision: unknown) {
+  return !previouslyUnsupported.has(kind) || (typeof revision === "number" && revision > 0);
+}
+
+// Null also represents an empty download placeholder or a missing recovered copy.
+// Only a saved user intent can turn it into a deletion during conflict resolution.
+export function hasLocalChoice(row: Row) {
+  return object(row.value) || (row.value === null && canProveDeletion(row.kind, row.revision) &&
+    (row.deferred ?? row.queue.at(-1))?.value === null);
+}
+
 export type Person = { id: string; displayName: string; archived: boolean };
 export type Space = { id: string; name: string; kind: "shared" | "personal"; archived: boolean };
 export type Settings = {
   device: string; owner?: string; space?: string; phase: "local" | "initial" | "recovery" | "ready"; paused: boolean;
   cursor: string | null; commonCursor: string | null; stageCursor: string | null; stageComplete: boolean; partialPage?: boolean;
+  // Week -> ingredients removed by acknowledged dinner edits, pending a full download.
+  groceryCleanup?: Record<string, string[]>;
+  reviewedLegacyChecks?: true;
   generation: number; localRevision: number; exportedRevision?: number; consent?: string;
   lastConfirmed?: number; lastPoll?: number; caughtUp: boolean; failures: number; retryAt: number; error?: string;
   issues: string[]; legacyHolds?: string[]; mappings: [string, string][]; people: Person[]; spaces: Space[]; directoryOwner?: string;
@@ -40,6 +61,17 @@ export function same(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => same(v, b[i]));
   return object(a) && object(b) && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => Object.hasOwn(b, k) && same(a[k], b[k]));
 }
+export function groceryWeek(date: string) {
+  return dateKey(weekDays(localDate(date))[0]);
+}
+
+export function removedIngredientKeys(prior: unknown, next: unknown) {
+  if (!isDinner(prior)) return [];
+  const key = (item: {name: string}) => item.name.trim().toLowerCase();
+  const retained = new Set(isDinner(next) ? next.ingredients.map(key) : []);
+  return prior.ingredients.map(key).filter(k => !retained.has(k));
+}
+
 export const validChecks = (id: string, checks: unknown) => isLocalDate(id) && new Date(id).getUTCDay() === 1 && Array.isArray(checks) && checks.every(k => typeof k === "string" && !!k && k === k.trim().toLowerCase());
 export const validResponse = (v: unknown) => availabilityStates.includes(v as Availability);
 export function participantLinks(ids: string[]): Link[] {

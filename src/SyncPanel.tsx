@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { view } from "./sync/database";
 import { auth, session } from "./sync/api";
 import { beginConnection, busy, createEntry, message, pause, serviceOffline, signIn, signOut, sync } from "./sync/engine";
-import { localProblem, wireId, supported, type Value, type Link, type Row } from "./sync/model";
+import { hasLocalChoice, localProblem, wireId, supported, type Value, type Link, type Row } from "./sync/model";
 import { correctId } from "./sync/calendar-data";
 import { attendanceDifferences, mapPerson, mappingNeeded, reconcile, resolveConflict, selectionReview, type AttendanceDecision } from "./sync/replication";
 import { isSelection } from "./selections";
@@ -33,6 +33,10 @@ function description(kind: string, v: Value | null | undefined) {
 }
 function ConflictActions({ row, resolve }: { row: Row; resolve: (choice: "local" | "shared") => void }) {
   if (row.server && !supported(row.server)) return <p>Export a backup to retain both copies for a compatible Calendar version.</p>;
+  if (!hasLocalChoice(row)) return <>
+    <p>No local edit or deletion was saved. You can load the shared copy or export a backup for review.</p>
+    <button onClick={() => resolve("shared")}>Use shared choice</button>
+  </>;
   const review = selectionReview(row);
   if (review?.warning) return <><p>{review.warning}</p><button onClick={() => resolve("shared")}>Load shared selection</button></>;
   if (review?.merge) {

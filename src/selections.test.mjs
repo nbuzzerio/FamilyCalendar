@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ballot, compareBallots, isSelection, results, shuffle } from "./selections.ts";
+import { ballot, compareBallots, isSelection, outingSelectionWarning, results, shuffle } from "./selections.ts";
 import { groceryItems, isDinner, parseDinnerPlans } from "./dinners.ts";
 import { placeOf } from "./restaurants.ts";
 
@@ -13,6 +13,19 @@ function selection() {
     candidates: [x,y,z].map((id,i) => ({ id, name: "Rice", branch: String(i+1), cuisines: ["Thai"] })),
   };
 }
+test("saved dinners flag inconsistent sessions without treating a renamed place or a direct choice as a new decision", () => {
+  const s = { ...selection(), status:"closed" };
+  const outing = { selectionId:s.id, participants:[a,b], restaurant:{...s.candidates[0], name:"Renamed"} };
+  const warning = change => outingSelectionWarning(s.date, outing, {...s,...change});
+  assert.equal(warning({}),undefined);
+  assert.equal(warning({ method:"direct", status:"open" }),undefined);
+  assert.match(warning({ status:"cancelled" }),/cancelled/);
+  assert.match(warning({ status:"open" }),/still open/);
+  assert.match(outingSelectionWarning(s.date,outing,undefined),/unavailable/);
+  for (const change of [{date:"2028-03-01"}, { participants:[a] }, {candidates:s.candidates.slice(1)}]) {
+    assert.match(warning(change),/different/);
+  }
+});
 test("selection validation rejects duplicate, empty, unrelated or malformed snapshots and incompatible lifecycle fields", () => {
   const s = selection();
   assert.ok(isSelection(s));
