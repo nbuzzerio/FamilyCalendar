@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { view } from "./sync/database";
 import { auth, session } from "./sync/api";
 import { beginConnection, busy, createEntry, message, pause, serviceOffline, signIn, signOut, sync } from "./sync/engine";
-import { hasLocalChoice, localProblem, wireId, supported, type Value, type Link, type Row } from "./sync/model";
+import { hasLocalChoice, localProblem, object, wireId, supported, type Value, type Link, type Row } from "./sync/model";
 import { correctId } from "./sync/calendar-data";
 import { attendanceDifferences, mapPerson, mappingNeeded, reconcile, resolveConflict, selectionReview, type AttendanceDecision } from "./sync/replication";
 import { isSelection } from "./selections";
@@ -56,14 +56,14 @@ function ConflictActions({ row, resolve }: { row: Row; resolve: (choice: "local"
     <button onClick={() => resolve("shared")}>Use shared choice</button>
   </>;
 }
-function copy(kind: string, v: Value | null | undefined, people?: Link[]) {
+function copy(kind: string, v: unknown, people?: Link[]) {
   try {
     const names = people?.map(p => {
       const name = view.settings.people.find(x => x.id === p.personId)?.displayName;
       if (!name) return p.personId;
       return view.settings.people.filter(x => x.displayName === name).length > 1 ? name + " (" + p.personId + ")" : name;
     }) ?? [];
-    return [description(kind,v), ...names].join(" · ");
+    return [v == null || object(v) ? description(kind,v) : "Unsupported entry retained in the backup", ...names].join(" · ");
   } catch { return "Unsupported entry retained in the backup"; }
 }
 export function SyncPanel() {
@@ -84,7 +84,7 @@ export function SyncPanel() {
   const archived = s.space && !s.spaces.some(x => x.id === s.space && x.kind === "shared" && !x.archived);
   const status = !navigator.onLine || serviceOffline ? "Offline" : busy ? "Syncing" : auth === "signed-out" ? "Sign in required" :
     s.phase !== "ready" || s.paused || conflicts.length || held.length || s.issues.length || s.legacyHolds?.length || s.error || message || archived ? "Attention needed" :
-    pending || !s.caughtUp ? "Changes pending" : "Synced";
+    s.sharingHeld ? "Sharing paused" : pending || !s.caughtUp ? "Changes pending" : "Synced";
   useEffect(() => { const changed = () => redraw(x => x+1); window.addEventListener("calendar-update", changed); return () => window.removeEventListener("calendar-update",changed); }, []);
   useEffect(() => {
     let live = true;
@@ -109,7 +109,7 @@ export function SyncPanel() {
   };
   return <div className="sync-panel">
     <div className="sync-summary"><button type="button" disabled={working || busy} onClick={() => {
-      if (s.phase !== "ready" || auth === "signed-out" || status === "Attention needed") panel.current!.open = true;
+      if (s.phase !== "ready" || auth === "signed-out" || status === "Attention needed" || status === "Sharing paused") panel.current!.open = true;
       void act(() => sync(true, auth !== "signed-in"));
     }}>Sync</button><span role="status" aria-live="polite">{status}</span>
       {s.lastConfirmed && <small>Last synced <time dateTime={new Date(s.lastConfirmed).toISOString()}>{new Date(s.lastConfirmed).toLocaleString()}</time></small>}
@@ -122,6 +122,7 @@ export function SyncPanel() {
           </form>}
         {s.phase !== "local" && <><p>Shared Space · {s.spaces.find(v => v.id === s.space)?.name ?? s.space}</p>
           <button onClick={() => void act(() => pause(!s.paused))}>{s.paused ? "Resume sync" : "Pause sync"}</button></>}
+        {s.sharingHeld && <p>Shared updates can download. Your edits are saved here until sharing resumes.</p>}
       </fieldset>
       {!!s.legacyHolds?.length && <fieldset disabled={working}><legend>Changes from an older Calendar tab</legend>
         <p>Uploads are held for {s.legacyHolds.join(", ")}. Close the older tab and export a backup to compare its saved text with this Calendar.</p>

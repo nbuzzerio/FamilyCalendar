@@ -1,7 +1,8 @@
 import * as api from "./api";
 import { access, alertView, view } from "./database";
-import { applyPage, selectBatch, stagePage, startRecovery } from "./replication";
-import type { Person, Space } from "./model";
+import { applyPage, hasPendingWrites, selectBatch, stagePage, startRecovery } from "./replication";
+import { same, type Operation, type Person, type Space } from "./model";
+import { compatibilityErrors, highestFloors, rejectedFloors, selectProtocol, type Floors, type Protocol } from "./policy";
 
 const poll = 60_000;
 let timer: ReturnType<typeof setTimeout>;
@@ -72,6 +73,26 @@ export async function beginConnection(spaceId: string) {
   await sync(true);
 }
 function merged<T extends {id:string}>(a:T[], b:T[]) { return [...new Map([...a,...b].map(v => [v.id,v])).values()]; }
+function scopedFloors() {
+  const { owner, space, syncFloors } = view.settings;
+  return syncFloors?.owner === owner && syncFloors?.space === space ? syncFloors : undefined;
+}
+async function rememberPolicy(floors: Floors, sharingHeld?: boolean) {
+  const binding = { owner: view.settings.owner!, space: view.settings.space!, ...floors };
+  if (same(view.settings.syncFloors, binding) && (sharingHeld === undefined || !!view.settings.sharingHeld === sharingHeld)) return;
+  await access("readwrite", d => {
+    if (d.settings.owner !== binding.owner || d.settings.space !== binding.space) throw Error("The Calendar connection changed. Try Sync again.");
+    d.settings.syncFloors = binding;
+    if (sharingHeld !== undefined) d.settings.sharingHeld = sharingHeld;
+    if (sharingHeld) d.settings.caughtUp = false;
+  });
+}
+async function discover() {
+  const capabilities = await api.capabilities();
+  const policy = selectProtocol(capabilities, scopedFloors());
+  await rememberPolicy(policy.floors, policy.read && policy.write === null);
+  return policy;
+}
 async function pass(force: boolean, restore: boolean, idle: boolean) {
   if (!navigator.onLine || (!force && document.hidden)) return;
   if (!navigator.locks && (restore || force)) {
@@ -81,13 +102,15 @@ async function pass(force: boolean, restore: boolean, idle: boolean) {
     await access("readonly", () => {});
     let s = view.settings;
     if (!force && s.retryAt > Date.now() && !restore) return;
-    if (idle && ((s.phase === "local" && api.auth !== "unknown") || s.paused || api.auth === "signed-out" || (!s.error && Date.now() - (s.lastPoll ?? 0) < poll && !selectBatch(view).length))) return;
+    if (idle && ((s.phase === "local" && api.auth !== "unknown") || s.paused || api.auth === "signed-out" || (!s.error && Date.now() - (s.lastPoll ?? 0) < poll && (s.sharingHeld || !hasPendingWrites(view))))) return;
     busy = true; alertView();
     try {
-      if (restore || !api.session) await api.authenticate();
+      if (restore || !api.session || api.session.expiresAt <= Date.now()) await api.authenticate();
       owner(); serviceOffline = false; message = "";
       if (s.phase === "local") { await loadDirectory(); return; }
+      let policy = await discover();
       if (s.paused || (s.stageComplete && s.phase !== "ready")) return;
+      if (!policy.read) throw Error("Calendar needs a compatible sync service to download. Your changes are saved on this device.");
       let moreCommon = true;
       for (let n = 0; n < 6; n++) {
         try {
@@ -101,24 +124,42 @@ async function pass(force: boolean, restore: boolean, idle: boolean) {
           await loadDirectory(); await access("readwrite", d => { d.settings.commonCursor = null; startRecovery(d); });
         }
       }
+      let fresh = false, recheckedPolicy = false;
       for (let n = 0; n < 12; n++) {
         s = view.settings;
         const staging = s.phase !== "ready";
         if (staging && s.stageComplete) break;
         if (!s.spaces.some(v => v.id === s.space && v.kind === "shared" && !v.archived)) throw Error("The selected shared Space is unavailable. Your pending changes are retained.");
-        const changes = staging ? [] : selectBatch(view);
+        const writer = policy.write;
+        const changes: Operation[] = !staging && fresh && writer !== null && hasPendingWrites(view)
+          ? await access("readwrite", d => selectBatch(d, writer)) : [];
+        const protocol: Protocol = changes.length ? writer! : 2;
         try {
-          const p = await api.exchange(s.device, s.space!, staging ? s.stageCursor : s.cursor, changes);
-          const cleanup = await access("readwrite", d => staging ? stagePage(d, p) : applyPage(d, p, changes, moreCommon));
-          // Applying the last pull can enqueue cleanup for an acknowledged meal.
-          if (!p.hasMore && !changes.length && !cleanup) {
+          const p = await api.exchange(protocol, s.device, s.space!, staging ? s.stageCursor : s.cursor, changes);
+          const finishedRead: boolean = !p.hasMore && !changes.length && !s.partialPage;
+          const cleanup = await access("readwrite", d => staging ? stagePage(d, p) :
+            applyPage(d, p, changes, moreCommon || !finishedRead, writer, finishedRead && writer === 2));
+          fresh = !staging && finishedRead;
+          if (fresh && (writer === null || (!cleanup && !hasPendingWrites(view)))) {
             if (moreCommon) wakeAgain = true;
             break;
           }
           if (n === 11) wakeAgain = true;
         } catch (e) {
-          if (!(e instanceof api.ApiError) || e.code !== "CURSOR_RESET_REQUIRED") throw e;
-          await access("readwrite", startRecovery);
+          if (!(e instanceof api.ApiError)) throw e;
+          if (e.code === "CURSOR_RESET_REQUIRED") {
+            await access("readwrite", startRecovery);
+            fresh = false;
+            continue;
+          }
+          if (!compatibilityErrors.has(e.code)) throw e;
+          await rememberPolicy(highestFloors(scopedFloors(), rejectedFloors(e.code, protocol)));
+          if (recheckedPolicy) throw e;
+          recheckedPolicy = true;
+          const next = await discover();
+          if (!next.read || (next.write === writer && e.code !== "WRITER_UPDATE_REQUIRED")) throw e;
+          policy = next;
+          fresh = false;
         }
       }
     } catch (e) {

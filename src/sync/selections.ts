@@ -44,7 +44,7 @@ export function selectionState(s: Selection, v: View = view) {
   const conflict = row?.conflict || row?.hold;
   const confirmed = !pending && !conflict && same(row?.server?.value, s) && v.settings.phase === "ready";
   const canClose = confirmed && s.method === "poll" && s.status === "open" && navigator.onLine && auth === "signed-in" &&
-    !v.settings.paused && !v.settings.partialPage && !v.settings.error;
+    !v.settings.paused && !v.settings.sharingHeld && !v.settings.partialPage && !v.settings.error;
   const canFinalize = !conflict && (s.method === "poll" ? confirmed && s.status === "closed" : s.status === "open");
   return { pending, conflict, canClose, canFinalize };
 }

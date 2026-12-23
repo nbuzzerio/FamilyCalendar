@@ -1,5 +1,5 @@
 import { view, type View } from "./database";
-import { keyOf, type Person, type Row } from "./model";
+import { keyOf, object, type Person, type Row } from "./model";
 
 function issue(row: Row, id: string | undefined, person: Person | undefined) {
   if (row.hold) return "held";
@@ -19,7 +19,7 @@ export function rosterIssues(v: View = view) {
   for (const row of v.rows.values()) {
     if (row.kind !== "label") continue;
     const label = row.value?.kind === "Person" ? row.value : row.conflict ? row.server?.value : undefined;
-    if (label?.kind !== "Person") continue;
+    if (!object(label) || label.kind !== "Person") continue;
     const name = String(label.name ?? row.id);
     if (names.has(name)) repeated.add(name);
     names.add(name);

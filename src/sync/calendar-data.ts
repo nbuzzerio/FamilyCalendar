@@ -36,7 +36,8 @@ export function editRow(d: Draft, kind: string, id: string, value: Value | null,
   } else {
     delete row.deferred;
     enqueue(row);
-    if (ballotBase) row.queue[row.queue.length - 1].ballotBase = ballotBase;
+    const intent = row.queue.at(-1);
+    if (ballotBase && intent) intent.ballotBase = ballotBase;
   }
   d.put(row);
 }

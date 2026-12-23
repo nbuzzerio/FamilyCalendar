@@ -22,15 +22,21 @@ export function request<T>(r: IDBRequest<T>): Promise<T> {
 let connection: Promise<IDBDatabase> | undefined;
 function open() {
   if (!connection) connection = new Promise<IDBDatabase>((resolve, reject) => {
-    // Existing stores are generic. Fence off v1 writers that cannot interpret polls
-    // or outing snapshots, without rewriting any records, outboxes or evidence.
-    const r = indexedDB.open("family-calendar-sync", 2);
+    // Existing stores are generic. Fence off bundles that cannot interpret
+    // negotiated policy or V2 outbox entries, while preserving all stored data.
+    const r = indexedDB.open("family-calendar-sync", 3);
+    let blocked = false;
     r.onupgradeneeded = () => {
       for (const name of stores) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
     };
-    r.onsuccess = () => { const db = r.result; db.onversionchange = () => { db.close(); connection = undefined; }; resolve(db); };
+    r.onsuccess = () => {
+      const db = r.result;
+      if (blocked) { db.close(); return; }
+      db.onversionchange = () => { db.close(); connection = undefined; };
+      resolve(db);
+    };
     r.onerror = () => reject(r.error);
-    r.onblocked = () => reject(new Error("Close older Calendar tabs and reload."));
+    r.onblocked = () => { blocked = true; reject(new Error("Close older Calendar tabs and reload.")); };
   }).catch(error => { connection = undefined; throw error; });
   return connection;
 }
@@ -159,7 +165,8 @@ function reviewLegacyChecks(d: Draft) {
       for (const key of removedIngredientKeys(prior, intent.value)) removed.add(key);
       prior = intent.value;
     }
-    let before = checks.server?.value?.checked;
+    const originalChecks = checks.server?.value;
+    let before = object(originalChecks) ? originalChecks.checked : undefined;
     for (const intent of checks.queue) {
       const after = intent.value?.checked;
       if (Array.isArray(before) && Array.isArray(after) && before.some(key => removed.has(key) && !after.includes(key))) {

@@ -1,22 +1,28 @@
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile } from "node:fs/promises";
-import { join, resolve, extname, isAbsolute } from "node:path";
+import { mkdtemp, readFile, realpath } from "node:fs/promises";
+import { join, resolve, relative, extname, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { createRequire } from "node:module";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const service = process.env.CALENDAR_TEST_SERVICE_SRC ?? resolve(root, "../personal-sync-service/dist/src");
-if (!isAbsolute(service) || /^[\\/]{2}/.test(service)) throw Error("CALENDAR_TEST_SERVICE_SRC must be an absolute local path to dist/src.");
-const load = path => import(pathToFileURL(join(service, path)));
-const toolchain = createRequire(new URL("../../workout-companion/package.json", import.meta.url));
+const toolchainPath = process.env.CALENDAR_TEST_PLAYWRIGHT_PACKAGE;
+const toolchain = toolchainPath ? createRequire(toolchainPath) : createRequire(import.meta.url);
 export const { chromium, expect } = toolchain("@playwright/test");
 export const password = "synthetic-calendar-passphrase-only";
 export async function fixture({ personNames = ["Robin", "Robin"] } = {}) {
+  const supplied = process.env.CALENDAR_TEST_SERVICE_SRC ?? process.env.WORKOUT_SYNC_SERVICE_BUILD;
+  if (!supplied || !isAbsolute(supplied) || /^[\\/]{2}/.test(supplied)) throw Error("Studio must supply an isolated G1 build directory.");
+  const service = await realpath(supplied);
+  const base = resolve(service, "../../..");
+  const scratch = await realpath(join(root, ".dev", "studio-scratch"));
+  const within = relative(scratch, base);
+  if (!within || within.startsWith("..") || isAbsolute(within) || relative(join(base, "pss", "dist", "src"), service)) {
+    throw Error("The Calendar test service must be Studio's disposable <scratch>/pss/dist/src build.");
+  }
+  const load = path => import(pathToFileURL(join(service, path)).href);
   const [{ openDatabase, migrate }, { bootstrapOwner }, { createApp }, { configFromEnv }, directory, sync, backups] =
     await Promise.all(["db/database.js","auth/auth.js","http/app.js","config.js","domain/directory.js","sync/exchange.js","db/backup.js"].map(load));
-  const base = join(root, ".dev","sync-tests");
-  await mkdir(base,{recursive:true});
   const dir = await mkdtemp(join(base,"isolated-")), path = join(dir,"calendar.sqlite"), backupDir = join(dir,"backups");
   let db = openDatabase(path);
   migrate(db);

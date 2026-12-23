@@ -1,16 +1,14 @@
 import { access, request, type Draft, type View } from "./database";
 import { editRow, reconcileRemovedIngredients, rememberRemovedIngredients } from "./calendar-data";
-import { bytes, enqueue, hasLocalChoice, unsupportedRecord, keyOf, localProblem, operation, rowFor, same, supported, type Operation, type Row, type Snapshot, type Value } from "./model";
+import { bytes, enqueue, hasLocalChoice, object, unsupportedRecord, keyOf, localProblem, rowFor, same, supported, type CalendarSnapshot, type Intent, type Link, type Operation, type Row, type Snapshot, type Value } from "./model";
+import { legacyOutcome, linksEqual, observeAttempt, prepareMutation, rebasedValue, setBase } from "./mutations";
+import type { Protocol } from "./policy";
 import { compareBallots, isSelection } from "../selections";
 
 export type Result = { operationId: string; status: "accepted"; serverVersion: string } |
   { operationId: string; status: "conflict"; current: Snapshot | null; code: string } |
   { operationId: string; status: "rejected"; code: string };
 export type Page = { cursor: string; hasMore: boolean; changes: Snapshot[]; results: Result[] };
-export function linksEqual(a: Row["people"], b: Row["people"]) {
-  const sorted = (links: Row["people"]) => links.map(p => p.personId + ":" + p.role).sort();
-  return same(sorted(a), sorted(b));
-}
 function equalsRemote(row: Row, snap: Snapshot) {
   return same(row.value, snap.value) && (snap.deleted || linksEqual(row.people, snap.people));
 }
@@ -65,18 +63,42 @@ export function mapPerson(label: string, person: string, decisions: Record<strin
     if (backedUp) d.settings.exportedRevision = d.settings.localRevision;
   }, true);
 }
-export function selectBatch(v: View): Operation[] {
+function eligible(v: View, row: Row) {
+  return row.queue[0]?.operation && !row.conflict && !v.settings.legacyHolds?.includes(row.kind) && !localProblem(row);
+}
+export function hasPendingWrites(v: View) {
+  return [...v.rows.values()].some(row => eligible(v, row));
+}
+export function selectBatch(d: Draft, protocol: Protocol): Operation[] {
   const ops: Operation[] = []; let size = 0;
-  for (const row of v.rows.values()) {
-    const op = row.queue[0]?.operation;
-    if (row.conflict || v.settings.legacyHolds?.includes(row.kind) || localProblem(row) || !op) continue;
+  for (const row of d.rows.values()) {
+    if (!eligible(d, row)) continue;
+    const intent = row.queue[0];
+    if (!intent.unsubmitted && (intent.protocol ?? 1) !== protocol) continue;
+    if (protocol === 2 && intent.unsubmitted && !supported({ kind: row.kind, recordId: row.id, schemaVersion: 1,
+      value: intent.value, people: intent.people, deleted: intent.value === null, serverVersion: "1" })) {
+      row.conflict = "This saved edit needs review before it can be shared.";
+      d.put(row);
+      continue;
+    }
+    const op = prepareMutation(row, intent, protocol);
+    if (!op) {
+      acknowledge(d, row, intent.base!);
+      d.put(row);
+      continue;
+    }
     const length = bytes(op) + 1;
     if (ops.length === 32 || size + length > 900_000) break;
+    if (intent.unsubmitted || !intent.protocol) {
+      intent.operation = op; intent.protocol = protocol;
+      delete intent.unsubmitted;
+      d.put(row);
+    }
     ops.push(op); size += length;
   }
   return ops;
 }
-function install(d: Draft, row: Row, snap: Snapshot) {
+function install(d: Draft, row: Row, snap: CalendarSnapshot) {
   if (row.value && !same(row.value, snap.value)) d.archive("Before applying shared change", row);
   if (snap.kind === "label") {
     const person = snap.people.find(p => p.role === "label-person")?.personId;
@@ -92,8 +114,17 @@ function install(d: Draft, row: Row, snap: Snapshot) {
 function applySnapshot(d: Draft, snap: Snapshot) {
   const key = keyOf(snap.kind, snap.recordId);
   const row = d.rows.get(key) ?? rowFor(snap.kind, snap.recordId, null);
-  if (row.server && BigInt(row.server.serverVersion) > BigInt(snap.serverVersion)) return;
   const previous = row.server;
+  const head = row.queue[0];
+  if (head?.operation) {
+    if (!head.base && previous?.serverVersion === head.operation.baseServerVersion) head.base = previous;
+    observeAttempt(head, snap);
+  }
+  if (previous && BigInt(previous.serverVersion) >= BigInt(snap.serverVersion) &&
+      (previous.serverVersion !== snap.serverVersion || same(previous, snap))) {
+    if (head) d.put(row);
+    return;
+  }
   row.server = snap;
   if (!supported(snap)) row.conflict = unsupportedRecord;
   else if (row.deferred && !equalsRemote(row,snap)) row.conflict = "Compare the shared entry with the held local edit.";
@@ -103,26 +134,74 @@ function applySnapshot(d: Draft, snap: Snapshot) {
   }
   d.put(row);
 }
-export function applyPage(d: Draft, page: Page, sent: Operation[], commonPending: boolean) {
+function acknowledge(d: Draft, row: Row, snap: Snapshot) {
+  const accepted = row.queue.shift()!;
+  const base = accepted.base ?? row.server;
+  if (row.kind === "dinner-plan" && base?.serverVersion === accepted.operation?.baseServerVersion) {
+    rememberRemovedIngredients(d, row.id, base?.value, accepted.value);
+  }
+  if (!row.server || BigInt(row.server.serverVersion) < BigInt(snap.serverVersion)) row.server = snap;
+  const next = row.queue[0];
+  if (next) {
+    setBase(row, next, snap);
+    if (snap.deleted && next.value) row.conflict = "Confirm restoration of this deleted record.";
+    if (row.server.serverVersion !== snap.serverVersion) row.conflict = "Compare your next edit with the newer shared entry.";
+  } else if (row.server.serverVersion !== snap.serverVersion && !row.conflict && !row.deferred) {
+    if (supported(row.server)) install(d, row, row.server);
+    else row.conflict = unsupportedRecord;
+  }
+}
+
+function rebaseEvent(d: Draft, row: Row) {
+  const base = row.queue[0]?.base, shared = row.server;
+  if (row.kind !== "event" || row.deferred || !object(base?.value) || !row.value || !shared || !supported(shared) || !shared.value) return false;
+  const merged = rebasedValue(base.value, row.value, shared.value, false);
+  const unchangedLinks = linksEqual(row.people, base.people);
+  if (!merged || (!unchangedLinks && !linksEqual(shared.people, base.people) && !linksEqual(shared.people, row.people))) return false;
+  const people = unchangedLinks ? shared.people : row.people;
+  if (!supported({ ...shared, value: merged, people })) return false;
+  d.archive("Before merging independent event edits", row);
+  row.queue = []; delete row.conflict;
+  row.value = merged; row.people = people; row.revision++;
+  if (!equalsRemote(row, shared)) enqueue(row);
+  return true;
+}
+
+function recoverLegacyAttempts(d: Draft) {
+  const { owner, device } = d.settings;
+  for (const row of d.rows.values()) {
+    const intent = row.queue[0];
+    if (!intent?.operation || intent.unsubmitted || intent.protocol === 2 || row.conflict) continue;
+    const outcome = legacyOutcome(intent, row.server, owner!, device);
+    if (outcome) d.archive("Legacy sync outcome", { kind: row.kind, recordId: row.id, attempt: intent, outcome });
+    if (outcome?.status === "observed") acknowledge(d, row, outcome.snapshot);
+    else if (outcome?.status === "no-shared-write" && intent.operation.baseServerVersion === (row.server?.serverVersion ?? null)) {
+      const retry: Intent = { id: crypto.randomUUID(), value: intent.value, people: intent.people, ballotBase: intent.ballotBase };
+      setBase(row, retry, row.server, intent.operation.type === "put" && intent.operation.resurrect);
+      row.queue[0] = retry;
+    } else if (outcome?.status !== "no-shared-write" || !rebaseEvent(d, row)) {
+      row.conflict = "Review this local edit against the current shared entry before retrying it.";
+    }
+    d.put(row);
+  }
+}
+
+export function applyPage(d: Draft, page: Page, sent: Operation[], commonPending: boolean, write: Protocol | null, reconcileLegacy: boolean) {
   if (page.results.length !== sent.length) throw Error("Incomplete acknowledgement. Your changes will retry.");
   page.results.forEach((r, index) => {
     const op = sent[index], row = d.rows.get(keyOf(op.kind, op.recordId));
     if (!row || r.operationId !== op.operationId || !same(row.queue[0]?.operation, op)) throw Error("Acknowledgement mismatch. The original operations are retained.");
+    const attempt = row.queue[0];
+    d.archive("Sync operation outcome", { kind: row.kind, recordId: row.id, attempt, outcome: r });
     if (r.status === "accepted") {
-      const accepted = row.queue.shift()!;
-      if (op.kind === "dinner-plan" && row.server?.serverVersion === op.baseServerVersion) {
-        rememberRemovedIngredients(d, row.id, row.server.value, accepted.value);
-      }
-      const snap = { kind: row.kind, recordId: row.id, schemaVersion: 1, value: accepted.value, people: accepted.people, deleted: op.type === "delete", serverVersion: r.serverVersion };
-      if (!row.server || BigInt(row.server.serverVersion) <= BigInt(r.serverVersion)) row.server = snap;
-      const next = row.queue[0];
-      if (next) {
-        next.operation = operation(row, next, r.serverVersion);
-        if (snap.deleted && next.value) row.conflict = "Confirm restoration of this deleted record.";
-      }
+      acknowledge(d, row, { kind: row.kind, recordId: row.id, schemaVersion: 1, value: attempt.value,
+        people: op.type === "delete" ? [] : attempt.people, deleted: op.type === "delete", serverVersion: r.serverVersion });
     } else {
       row.conflict = r.status === "conflict" ? "Both devices changed this entry." : "Service returned " + r.code + ".";
-      if (r.status === "conflict" && (!row.server || !r.current || BigInt(r.current.serverVersion) >= BigInt(row.server.serverVersion))) row.server = r.current ?? undefined;
+      if (r.status === "conflict") {
+        if (!row.server || !r.current || BigInt(r.current.serverVersion) >= BigInt(row.server.serverVersion)) row.server = r.current ?? undefined;
+        if (write === 2) rebaseEvent(d, row);
+      }
     }
     d.put(row);
   });
@@ -130,9 +209,10 @@ export function applyPage(d: Draft, page: Page, sent: Operation[], commonPending
   const s = d.settings;
   s.cursor = page.cursor; s.partialPage = page.hasMore; s.error = undefined; s.failures = 0; s.retryAt = 0;
   const complete = !commonPending && !page.hasMore && !sent.length;
+  if (reconcileLegacy) recoverLegacyAttempts(d);
   const cleanup = complete && reconcileRemovedIngredients(d);
   if (complete) s.lastPoll = Date.now();
-  s.caughtUp = complete && !s.issues.length && !s.legacyHolds?.length && ![...d.rows.values()].some(r => r.queue.length || r.conflict || localProblem(r));
+  s.caughtUp = complete && write !== null && !s.issues.length && !s.legacyHolds?.length && ![...d.rows.values()].some(r => r.queue.length || r.conflict || localProblem(r));
   if (s.caughtUp) s.lastConfirmed = Date.now();
   return cleanup;
 }
@@ -172,7 +252,7 @@ export function reconcile(expectedGeneration: number) {
       row.server = snap;
       if (decision === "unsupported") row.conflict = unsupportedRecord;
       else if (decision === "compare") row.conflict = "Compare the saved copies before sharing.";
-      else if (snap) { install(d, row, snap); delete row.deferred; }
+      else if (snap && supported(snap)) { install(d, row, snap); delete row.deferred; }
       else if (!localProblem(row) && !row.queue.length) {
         if (row.value) enqueue(row, false, row.deferred);
         delete row.deferred;
@@ -199,6 +279,34 @@ export function selectionReview(row: Row) {
   return { merge: compareBallots(base, local.ballots, shared.ballots) };
 }
 
+export function rebaseLocalChoice(row: Row, base: Snapshot | undefined) {
+  const shared = row.server;
+  if (!row.value || !object(shared?.value)) return;
+  const dinner = row.kind === "dinner-plan";
+  const value = object(base?.value) ? rebasedValue(base.value, row.value, shared.value, true)! : undefined;
+  if (!value && !dinner) return;
+
+  let people = base && linksEqual(row.people, base.people) ? shared.people : row.people;
+  if (dinner) {
+    // The selected meal and its participant links form one dinner choice.
+    if (value) for (const field of ["name", "cook", "notes", "ingredients", "outing"]) {
+      if (Object.hasOwn(row.value, field)) value[field] = row.value[field];
+      else delete value[field];
+    }
+    const hasLink = (links: Link[], link: Link) => links.some(p => p.personId === link.personId && p.role === link.role);
+    const original = base?.people ?? [];
+    const removed = original.filter(link => !hasLink(row.people, link));
+    people = [
+      ...shared.people.filter(link => link.role !== "participant" && !hasLink(removed, link)),
+      ...row.people.filter(link => link.role === "participant" || (!hasLink(original, link) && !hasLink(shared.people, link))),
+    ];
+    if (people.length > 64) throw Error("Too many people are linked to this dinner.");
+  }
+  const next = value ?? row.value;
+  if (!supported({ ...shared, value: next, people })) throw Error("The combined fields need another review. Your copies are retained.");
+  row.value = next; row.people = people; row.revision++;
+}
+
 export function resolveConflict(key: string, expected: Row, choice: "local" | "shared") {
   return access("readwrite", d => {
     const row = d.rows.get(key);
@@ -209,6 +317,7 @@ export function resolveConflict(key: string, expected: Row, choice: "local" | "s
     const review = selectionReview(row);
     if (review?.warning && choice === "local") throw Error(review.warning);
     d.archive("Before conflict decision", row);
+    const base = row.queue[0]?.base;
     row.queue = []; delete row.conflict; delete row.deferred;
     if (review?.merge && row.server && isSelection(row.server.value)) {
       const latest = row.server.value;
@@ -219,7 +328,10 @@ export function resolveConflict(key: string, expected: Row, choice: "local" | "s
         if (bytes(next) > 65536) throw Error("The combined ballots exceed the service limit. Export a backup for review.");
         editRow(d, row.kind, row.id, next, row.people);
       }
-    } else if (choice === "local") enqueue(row, !!row.server?.deleted);
+    } else if (choice === "local") {
+      rebaseLocalChoice(row, base);
+      if (!row.server || !equalsRemote(row, row.server)) enqueue(row, !!row.server?.deleted);
+    }
     else if (row.server) {
       // Reassign the label only. Existing attendance remains keyed to the original diner.
       const person = row.server.people.find(p => p.role === "label-person");

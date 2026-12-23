@@ -5,12 +5,21 @@ import { isDinner } from "../dinners";
 import { isPoint, isPreference, isRestaurant } from "../restaurants";
 import { isSelection, type Ballots } from "../selections";
 import { availabilityStates, type Availability } from "../rollCall";
+import type { Floors, Protocol } from "./policy";
 
 export type Value = Record<string, unknown>;
 export type Link = { personId: string; role: string };
-export type Snapshot = { kind: string; recordId: string; schemaVersion: number; value: Value | null; people: Link[]; deleted: boolean; serverVersion: string };
-export type Operation = { operationId: string; type: "put" | "delete"; kind: string; recordId: string; baseServerVersion: string | null; value?: Value; people?: Link[]; schemaVersion?: 1; resurrect?: true };
-export type Intent = { id: string; value: Value | null; people: Link[]; operation?: Operation; ballotBase?: Ballots };
+export type Snapshot = { kind: string; recordId: string; schemaVersion: number; value: unknown; people: Link[]; deleted: boolean; serverVersion: string; updatedBy?: string; deviceId?: string };
+export type CalendarSnapshot = Snapshot & { value: Value | null };
+export type Edit = { op: "set"; path: string[]; value: unknown } | { op: "remove"; path: string[] };
+type Identity = { operationId: string; kind: string; recordId: string; baseServerVersion: string | null };
+export type Operation = Identity & (
+  { type: "put"; value: Value; people: Link[]; schemaVersion: 1; resurrect?: boolean } |
+  { type: "delete"; schemaVersion?: 1 } |
+  { type: "patch"; schemaVersion: 1; baseServerVersion: string; edits: Edit[] }
+);
+export type Intent = { id: string; value: Value | null; people: Link[]; operation?: Operation; ballotBase?: Ballots;
+  base?: Snapshot; unsubmitted?: true; protocol?: Protocol; observed?: Snapshot };
 export type Row = { key: string; kind: string; id: string; value: Value | null; people: Link[]; revision: number; queue: Intent[]; deferred?: Intent; server?: Snapshot; conflict?: string; hold?: string };
 export const unsupportedRecord = "Unsupported shared record. Original copy retained for recovery.";
 
@@ -41,6 +50,8 @@ export type Settings = {
   lastConfirmed?: number; lastPoll?: number; caughtUp: boolean; failures: number; retryAt: number; error?: string;
   issues: string[]; legacyHolds?: string[]; mappings: [string, string][]; people: Person[]; spaces: Space[]; directoryOwner?: string;
   creation?: { id: string; name: string; type: "people" | "spaces" }; imported?: boolean;
+  syncFloors?: Floors & { owner: string; space: string };
+  sharingHeld?: boolean;
 };
 export function initialSettings(): Settings {
   return { device: crypto.randomUUID(), phase: "local", paused: false, cursor: null, commonCursor: null,
@@ -80,8 +91,9 @@ export function participantLinks(ids: string[]): Link[] {
 function hasParticipants(links: Link[], participants: string[]) {
   return links.length === participants.length && participants.every(id => links.some(p => p.role === "participant" && p.personId === id));
 }
-export function supported(s: Snapshot): boolean {
-  const { kind, recordId: id, value: v, people } = s;
+export function supported(s: Snapshot): s is CalendarSnapshot {
+  if (s.deleted ? s.value !== null : !object(s.value)) return false;
+  const { kind, recordId: id, value: v, people } = s as CalendarSnapshot;
   if (s.schemaVersion !== 1 || !wireId(id) || (v?.id !== undefined && v.id !== id)) return false;
   if (kind === "roll-call") {
     const links = people.filter(p => p.role === "attendee");
@@ -128,6 +140,8 @@ export function enqueue(row: Row, resurrect = false, intent: Intent = { id: cryp
     if (!row.value && (!row.server || row.server.deleted)) return;
     if (row.server?.deleted && row.value && !resurrect) row.conflict = "Confirm restoration of this deleted record.";
     intent.operation = operation(row, intent, row.server?.serverVersion ?? null, resurrect);
+    intent.base = row.server;
   }
+  intent.unsubmitted = true;
   row.queue.push(intent);
 }

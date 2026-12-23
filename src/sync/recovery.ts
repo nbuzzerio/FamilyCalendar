@@ -6,6 +6,7 @@ import { isEvent, isLocalDate, EVENTS_STORAGE_KEY } from "../events";
 import { DINNERS_STORAGE_KEY, GROCERIES_STORAGE_KEY } from "../dinners";
 import { classify } from "./replication";
 import { isSelection } from "../selections";
+import { isFloors } from "./policy";
 
 async function evidence(d: Draft) {
   const store = d.tx.objectStore("evidence");
@@ -58,6 +59,10 @@ export async function restoreBackup(text: string) {
     else {
       if (c.settings.owner !== undefined && (!uuid(c.settings.owner) || !uuid(c.settings.space))) throw Error("Invalid household binding in backup.");
       s.owner = c.settings.owner as string | undefined; s.space = c.settings.space as string | undefined;
+      const floors = c.settings.syncFloors;
+      if (s.owner && s.space && object(floors) && floors.owner === s.owner && floors.space === s.space && isFloors(floors)) {
+        s.syncFloors = { owner: s.owner, space: s.space, minReader: floors.minReader, minWriter: floors.minWriter };
+      }
       s.directoryOwner = uuid(c.settings.directoryOwner) ? c.settings.directoryOwner : s.owner;
       // Keep historical participant names available before the first online refresh.
       if (s.directoryOwner && Array.isArray(c.settings.people)) {

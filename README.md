@@ -22,7 +22,7 @@ Select a day and choose **Plan dinner out**. Confirm participants, refine the sh
 
 See the [Personal Sync integration report](docs/PERSONAL_SYNC_INTEGRATION_REPORT.md) for the storage mapping, recovery procedure, local verification and release status.
 
-Run `pnpm.cmd dev:restaurants` for a [seeded restaurant household](docs/RESTAURANT_PLANNER.md#owner-qa) or `pnpm.cmd dev:sync` for an empty Calendar. Both commands build Calendar, start a loopback service with a fresh SQLite database under `.dev/sync-tests/` and print the address and synthetic password.
+See [Family Calendar on G1](docs/PSS_V2_CALENDAR.md) for protocol selection, offline outcome recovery, per-app activation and the isolated verification fixtures. Studio supplies the disposable G1 setup for the extended browser suites and manages the signed-in preview.
 
 ## Pinned tools
 

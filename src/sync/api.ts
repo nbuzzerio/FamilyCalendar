@@ -1,5 +1,6 @@
-import { object, uuid, version, type Operation, type Person, type Snapshot, type Space } from "./model";
+import { object, same, uuid, version, type Operation, type Person, type Snapshot, type Space } from "./model";
 import type { Page, Result } from "./replication";
+import { parseCapabilities, type Protocol } from "./policy";
 
 type Session = { principalId: string; csrfToken: string; expiresAt: number };
 export let session: Session | null = null;
@@ -38,9 +39,19 @@ export async function authenticate(password?: string) {
   session = data as Session; auth = "signed-in"; return session;
 }
 export async function logout() { await call("auth/logout", {}); session = null; auth = "signed-out"; }
+export async function capabilities() {
+  if (!session) throw new ApiError("SESSION_REQUIRED", 401, 0);
+  try { return parseCapabilities(await call("apps/family-calendar/sync-capabilities")); }
+  catch (e) {
+    if (e instanceof ApiError && e.status === 404) throw Error("Sync policy is unavailable. Calendar changes are saved on this device.");
+    throw e;
+  }
+}
 function snapshot(v: unknown): Snapshot {
-  if (!object(v) || typeof v.kind !== "string" || typeof v.recordId !== "string" || !version(v.serverVersion) || !Number.isInteger(v.schemaVersion) ||
-    typeof v.deleted !== "boolean" || (v.deleted ? v.value !== null : !object(v.value)) ||
+  if (!object(v) || typeof v.kind !== "string" || typeof v.recordId !== "string" || !version(v.serverVersion) ||
+    typeof v.schemaVersion !== "number" || !Number.isInteger(v.schemaVersion) || v.schemaVersion < 1 ||
+    typeof v.deleted !== "boolean" || !Object.hasOwn(v, "value") || v.deleted !== (v.value === null) ||
+    (v.deviceId !== undefined && !uuid(v.deviceId)) || (v.updatedBy !== undefined && !uuid(v.updatedBy)) ||
     !Array.isArray(v.people) || !v.people.every(p => object(p) && uuid(p.personId) && typeof p.role === "string")) invalid();
   return v as Snapshot;
 }
@@ -49,23 +60,30 @@ function result(v: unknown): Result {
   if (v.status === "accepted" && version(v.serverVersion)) return v as Result;
   if (v.status === "rejected" && typeof v.code === "string") return v as Result;
   if (v.status === "conflict" && v.code === "VERSION_CONFLICT") {
-    if (v.current !== null) snapshot(v.current);
+    const current = v.current === null ? null : snapshot(v.current);
+    if (v.serverVersion !== undefined && v.serverVersion !== (current?.serverVersion ?? null)) invalid();
     return v as Result;
   }
   return invalid();
 }
-function page(v: unknown, prior: string | null) {
-  if (!object(v) || v.protocolVersion !== 1 || typeof v.cursor !== "string" || !v.cursor || typeof v.hasMore !== "boolean" ||
-    (v.hasMore && v.cursor === prior) || !Array.isArray(v.changes)) invalid();
+function page(v: unknown, prior: string | null, protocol: Protocol, limit: number) {
+  if (!object(v) || v.protocolVersion !== protocol || typeof v.cursor !== "string" || !v.cursor || typeof v.hasMore !== "boolean" ||
+    !Array.isArray(v.changes) || v.changes.length > limit || (v.hasMore && v.cursor === prior)) invalid();
   return { changes: v.changes as unknown[], cursor: v.cursor, hasMore: v.hasMore };
 }
-export async function exchange(deviceId: string, spaceId: string, cursor: string | null, changes: Operation[]): Promise<Page> {
-  const v = await call("apps/family-calendar/exchange", { protocolVersion: 1, appId: "family-calendar", deviceId, spaceId, cursor, limit: 25, changes });
-  const p = page(v, cursor);
+export async function exchange(protocol: Protocol, deviceId: string, spaceId: string, cursor: string | null, changes: Operation[]): Promise<Page> {
+  const limit = 25;
+  const v = await call("apps/family-calendar/exchange", { protocolVersion: protocol, appId: "family-calendar", deviceId, spaceId, cursor, limit, changes,
+    ...(protocol === 2 ? { reader: 2, writer: 2 } : {}) });
+  const p = page(v, cursor, protocol, limit);
+  if (p.hasMore && !p.changes.length) invalid();
   if (!object(v) || !Array.isArray(v.results)) invalid();
   const results = v.results.map(result);
   if (results.length !== changes.length || results.some((r,i) => r.operationId !== changes[i].operationId ||
+    (r.status === "accepted" && BigInt(r.serverVersion) !== BigInt(changes[i].baseServerVersion ?? 0) + 1n) ||
     (r.status === "conflict" && r.current && (r.current.kind !== changes[i].kind || r.current.recordId !== changes[i].recordId)))) invalid();
+  if (protocol === 2 && (!same(v.acceptedOperationIds, results.filter(r => r.status === "accepted").map(r => r.operationId)) ||
+      !same(v.rejected, results.filter(r => r.status === "rejected")) || !same(v.conflicts, results.filter(r => r.status === "conflict")))) invalid();
   return { ...p, changes: p.changes.map(snapshot), results };
 }
 function entity(kind: "people" | "spaces", v: unknown): Person | Space {
@@ -85,7 +103,7 @@ export async function directory(kind: "people" | "spaces") {
   return rows;
 }
 export async function common(cursor: string | null) {
-  const p = page(await call("common/changes", { protocolVersion: 1, cursor, limit: 50 }), cursor);
+  const p = page(await call("common/changes", { protocolVersion: 1, cursor, limit: 50 }), cursor, 1, 50);
   const people: Person[] = [], spaces: Space[] = [];
   for (const c of p.changes) {
     if (!object(c)) invalid();

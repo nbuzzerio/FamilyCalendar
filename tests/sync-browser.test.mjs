@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { expect, password, keys, date, week, series, labels, meal, legacy, button, advanced, status, settings, state, waitFor, findRow, device, login, backup, connect, approve, pull, saveEvent, editEvent, answer, suite } from "./browser-household.mjs";
 
-test("IndexedDB v1 upgrades in place, keeps pending work and prevents older writers", async t => suite(t, async (f,browser) => {
+for (const version of [1, 2]) test(`IndexedDB v${version} upgrades in place, keeps pending work and prevents older writers`, async t => suite(t, async (f,browser) => {
   const ctx = await browser.newContext();
   const p = await ctx.newPage();
   await p.goto(f.url + "register-offline.js");
@@ -15,8 +15,8 @@ test("IndexedDB v1 upgrades in place, keeps pending work and prevents older writ
     stageComplete:false, generation:11, localRevision:2, caughtUp:false, failures:0, retryAt:0,
     mappings:[], issues:[], spaces:[f.space], people:f.people, space:f.space.id, owner:crypto.randomUUID() };
   const raw = Object.fromEntries([...Object.values(keys),"family-calendar-view","family-calendar-theme"].map(k => [k,null]));
-  await p.evaluate(({prior,row,raw}) => new Promise((resolve,reject) => {
-    const open = indexedDB.open("family-calendar-sync",1);
+  await p.evaluate(({prior,row,raw,version}) => new Promise((resolve,reject) => {
+    const open = indexedDB.open("family-calendar-sync",version);
     open.onupgradeneeded = () => {
       const db = open.result;
       db.createObjectStore("settings").put(prior,"calendar");
@@ -26,18 +26,18 @@ test("IndexedDB v1 upgrades in place, keeps pending work and prevents older writ
     };
     open.onsuccess = () => { open.result.close(); resolve(); };
     open.onerror = () => reject(open.error);
-  }),{prior,row,raw});
+  }),{prior,row,raw,version});
   await p.goto(f.url);
   await expect(button(p,"Restaurants")).toBeVisible();
   const after = await state(p);
   assert.deepEqual(after.rows,[row]);
   assert.equal(after.archives,1);
   for (const key of ["device","owner","space","cursor","commonCursor","paused","localRevision"]) assert.equal(after.s[key],prior[key]);
-  assert.equal(await p.evaluate(() => new Promise(resolve => {
-    const old = indexedDB.open("family-calendar-sync",1);
+  assert.equal(await p.evaluate(version => new Promise(resolve => {
+    const old = indexedDB.open("family-calendar-sync",version);
     old.onerror = () => resolve(old.error.name);
     old.onsuccess = () => { old.result.close(); resolve("Older writer opened"); };
-  })), "VersionError");
+  }), version), "VersionError");
   await settings(p);
   assert.deepEqual((await backup(p)).calendar.records,[row]);
   assert.equal(f.rows().length,0);
@@ -247,6 +247,43 @@ test("interrupted migration, malformed sources and blank-profile recovery", asyn
 const put = (kind,recordId,value,people = [],baseServerVersion = null) => ({
   operationId:crypto.randomUUID(),type:"put",kind,recordId,value,people,schemaVersion:1,baseServerVersion,
 });
+
+test("writer freeze downloads from G1 and keeps offline edits across reload, stale discovery and missing policy", async t => suite(t, async (f, browser) => {
+  const { ctx, p } = await device(browser, f, { sharedSession: true });
+  await connect(p, f); await approve(p);
+  await saveEvent(p, "Before the freeze");
+  await expect(status(p)).toHaveText("Synced", { timeout: 15000 });
+  assert.ok(f.requests.some(r => r.body?.protocolVersion === 1 && r.body.changes.some(op => op.value?.title === "Before the freeze")));
+  assert.ok(f.requests.some(r => r.body?.protocolVersion === 2 && !r.body.changes.length));
+
+  const url = "**/apps/family-calendar/sync-capabilities";
+  let mode = "freeze";
+  await ctx.route(url, route => mode === "missing" ? route.fulfill({ status: 404 }) : route.fulfill({ json: {
+    appId: "family-calendar", protocols: [1, 2], genericWrites: false, policy: { minReader: 1, minWriter: mode === "freeze" ? 2 : 1 },
+  } }));
+  const before = f.requests.length;
+  const remote = { id: "freeze-download", title: "Read during freeze", date };
+  f.exchange([put("event", remote.id, remote)]);
+  await pull(p);
+  await expect(status(p)).toHaveText("Sharing paused");
+  assert.deepEqual((await findRow(p, "event:" + remote.id)).value, remote);
+
+  await ctx.setOffline(true);
+  await saveEvent(p, "Saved on this device during freeze");
+  await p.reload();
+  await expect(status(p)).toHaveText("Offline");
+  mode = "stale";
+  await ctx.setOffline(false);
+  await expect(status(p)).toHaveText("Sharing paused");
+  const local = (await state(p)).rows.find(row => row.value?.title === "Saved on this device during freeze");
+  assert.equal(local.queue.length, 1);
+  mode = "missing";
+  await button(p, "Sync").click();
+  await expect(status(p)).toHaveText("Attention needed");
+  assert.equal((await state(p)).s.syncFloors.minWriter, 2);
+  assert.deepEqual((await findRow(p, local.key)).queue, local.queue);
+  assert.ok(f.requests.slice(before).filter(r => r.body).every(r => r.body.protocolVersion === 2 && !r.body.changes.length));
+}));
 test("paginated staging, stable cursors and restore of an earlier server with pending edits", async t => suite(t,async (f,browser) => {
   const batch = Array.from({length:57},(_,i) => put("event","past-"+i,{id:"past-"+i,title:"Historical "+i,date:"2020-01-01"}));
   assert.equal(f.exchange(batch.slice(0,28)).acceptedOperationIds.length,28);

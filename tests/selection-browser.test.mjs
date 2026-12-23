@@ -372,3 +372,102 @@ test("offline randomized order survives restart and a competing selection on a s
   assert.equal((await selectionRows(p)).length, 2);
   await expect(button(p, "New selection")).toBeVisible();
 }));
+
+test("competing offline dinner choices retain both plans until the household reviews the dated decision", async t => suite(t, async (f, browser) => {
+  const [east, west] = seed(f);
+  const a = await connected(browser, f, true);
+  const b = await connected(browser, f, false);
+  await Promise.all([a.ctx.setOffline(true), b.ctx.setOffline(true)]);
+  for (const [p, place] of [[a.p, east], [b.p, west]]) {
+    await open(p, tuesday);
+    await button(p, "Confirm participants").click();
+    await button(p, "Choose directly").click();
+    await button(p, "Choose " + name(place)).click();
+    p.once("dialog", dialog => dialog.accept());
+    await button(p, "Save dinner plan").click();
+    await expect(planner(p).locator(".dp-plan")).toContainText(name(place));
+  }
+  const key = "dinner-plan:" + tuesday;
+  const alternate = (await findRow(b.p, key)).value;
+  await a.ctx.setOffline(false); await synced(a.p);
+  await b.ctx.setOffline(false);
+  await button(b.p, "Back to calendar").click(); await settings(b.p);
+  const review = b.p.getByRole("group", { name: "Conflicting entries" }).locator("article").filter({ hasText: name(east) });
+  await expect(review).toContainText(name(west), { timeout: 15000 });
+  assert.deepEqual((await findRow(b.p, key)).value, alternate);
+  assert.equal((await findRow(b.p, key)).server.value.outing.restaurant.id, east.id);
+  await review.getByRole("button", { name: "Use shared choice", exact: true }).click();
+  await synced(b.p); await pull(a.p);
+  for (const { p } of [a, b]) assert.equal((await findRow(p, key)).value.outing.restaurant.id, east.id);
+  const evidence = (await backup(b.p)).calendar.evidence;
+  assert.ok(evidence.some(entry => entry.reason === "Before conflict decision" &&
+    entry.data.key === key && entry.data.value.outing.restaurant.id === west.id));
+}));
+
+test("keeping offline dinner notes republishes the original outing and its attendees on both devices", async t => suite(t, async (f, browser) => {
+  const [east, west] = seed(f);
+  const a = await connected(browser, f, true);
+  const b = await connected(browser, f, false);
+  const key = "dinner-plan:" + tuesday;
+  const notes = "Meet outside after rehearsal";
+  const participants = index => [{ personId: f.people[index].id, role: "participant" }];
+  const currentPlan = p => planner(p).getByRole("region", { name: "Current dinner plan" });
+  async function saveOuting(place) {
+    await button(a.p, "Confirm participants").click();
+    await button(a.p, "Choose directly").click();
+    await button(a.p, "Choose " + name(place)).click();
+    a.p.once("dialog", dialog => dialog.accept());
+    await button(a.p, "Save dinner plan").click();
+    await expect(currentPlan(a.p)).toContainText(name(place));
+    await synced(a.p);
+  }
+
+  await open(a.p, tuesday);
+  await saveOuting(east);
+  await pull(b.p);
+  const original = await findRow(b.p, key);
+  assert.equal(original.value.outing.restaurant.id, east.id);
+  assert.deepEqual(original.people, participants(0));
+
+  await b.ctx.setOffline(true);
+  await button(b.p, "Edit dinner for " + tuesday).click();
+  const form = b.p.locator(".dinner-form");
+  await form.getByLabel("Dinner notes").fill(notes);
+  await button(form, "Save dinner").click();
+  await expect(form).toHaveCount(0);
+  const saved = await findRow(b.p, key);
+  assert.deepEqual(saved.value, { ...original.value, notes });
+  assert.deepEqual(saved.people, original.people);
+  assert.equal(saved.queue.length, 1);
+
+  await button(a.p, "New selection").click();
+  await planner(a.p).getByRole("checkbox", { name: "Include Robin a (Robin)", exact: true }).uncheck();
+  await planner(a.p).getByRole("checkbox", { name: "Include Robin b (Robin)", exact: true }).check();
+  await saveOuting(west);
+  const replacement = await findRow(a.p, key);
+  assert.deepEqual(replacement.value.outing.participants, [f.people[1].id]);
+  assert.deepEqual(replacement.people, participants(1));
+
+  await b.ctx.setOffline(false);
+  await settings(b.p);
+  const review = b.p.getByRole("group", { name: "Conflicting entries" }).locator("article").filter({ hasText: notes });
+  await expect(review).toContainText(name(west), { timeout: 15000 });
+  await expect(review).toContainText(name(east));
+  await button(review, "Keep device choice").click();
+  await expect(review).toHaveCount(0);
+  await synced(b.p);
+  await pull(a.p);
+  assert.deepEqual(JSON.parse(f.rows().find(row => row.kind === "dinner-plan" && row.id === tuesday).payload), saved.value);
+
+  await open(b.p, tuesday);
+  for (const { p } of [a, b]) {
+    const syncedDinner = await findRow(p, key);
+    assert.deepEqual(syncedDinner.value, saved.value);
+    assert.deepEqual(syncedDinner.people, participants(0));
+    assert.deepEqual(syncedDinner.server.people, participants(0));
+    await expect(currentPlan(p)).toContainText(name(east));
+    await expect(currentPlan(p)).toContainText(notes);
+    await expect(currentPlan(p)).toContainText("Robin a (Robin)");
+    await expect(currentPlan(p)).not.toContainText("Robin b (Robin)");
+  }
+}));
